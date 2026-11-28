@@ -72,7 +72,7 @@ export async function handleCoachBriefing(base44: any, req: Request) {
     const fallback = deterministicBriefing(evidence);
     if (!fallback) return reply({ error: 'Evidence unavailable' }, 503);
     if (evidence.sessions_last_14d === 0) {
-      return reply({ success: true, result: fallback, evidence_status: evidence.confidence || 'limited',
+      return reply({ success: true, result: fallback, evidence_status: fallback.confidence,
         source: 'deterministic', as_of: today, message: 'No saved workouts in the last 14 days' });
     }
     if (!claimRateLimit(`briefing:${user.id}`, 12, 86400000)) return reply({ error: 'Briefing limit reached' }, 429);
