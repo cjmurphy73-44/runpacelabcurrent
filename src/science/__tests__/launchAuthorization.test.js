@@ -54,7 +54,7 @@ async function invoke(name, base44, body) {
   }
   let handler;
   runInNewContext(await bundles.get(name), {
-    base44, Request, Response, TextDecoder,
+    base44, Request, Response, TextDecoder, TextEncoder, crypto,
     console: { error: vi.fn(), warn: vi.fn(), log: vi.fn() },
     Deno: { serve: fn => { handler = fn; }, env: { get: () => undefined } },
   });
@@ -145,7 +145,11 @@ describe.each(functions)('%s authorization', (name, payload) => {
     ['approved coach', coach, authorized],
   ])('allows the %s', async (_role, user, grant) => {
     const base44 = fixture(user, grant);
-    expect((await invoke(name, base44, payload)).status).toBe(200);
+    // Coaching plan modifications now require the owning athlete; reviewed coaches
+    // remain authorized for other role-specific functions in this legacy matrix.
+    expect((await invoke(name, base44, payload)).status).toBe(
+      name === 'requestMicroadjustment' && _role === 'approved coach' ? 404 : 200);
+
   });
 
   it.each([
