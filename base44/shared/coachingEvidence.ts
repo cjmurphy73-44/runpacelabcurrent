@@ -4,7 +4,7 @@ import { evidenceAwareAthleteContext } from './athleteEvidence.ts';
 // menstrual data, coach notes, or inferred health diagnoses are read here.
 export function buildCoachingEvidence(workouts: unknown, recovery: unknown, referenceDate: string) {
   const report = evidenceAwareAthleteContext(workouts, recovery, referenceDate);
-  if (report.state !== 'available') return { state: 'unavailable' as const, reason: 'invalid_history' };
+  if (report.state !== 'available' || !('recovery' in report) || !('session_coverage' in report)) return { state: 'unavailable' as const, reason: 'invalid_history' };
   const fields = ['hrv', 'resting_hr', 'sleep_duration_hours'] as const;
   const observations = Object.fromEntries(fields.map(field => {
     const metric = report.recovery[field];
