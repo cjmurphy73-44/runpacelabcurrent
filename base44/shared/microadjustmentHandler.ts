@@ -18,7 +18,7 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     const athlete = await getAuthorizedAthlete(base44, user, athlete_id);
     if (!athlete || athlete.created_by_id !== user.id) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
 
-    const signingKey = config.signingKey ?? Deno.env.get('PLAN_APPROVAL_SIGNING_KEY') ?? '';
+    const signingKey = config.signingKey ?? (globalThis as any).Deno?.env?.get?.('PLAN_APPROVAL_SIGNING_KEY') ?? '';
     const gate = await assertPaidPlan(base44, user);
     if (!gate.ok) return Response.json({ error: 'Micro-adjustments require a Pro plan.', plan: gate.plan }, { status: 402 });
 
