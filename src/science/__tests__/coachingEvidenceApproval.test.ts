@@ -33,7 +33,7 @@ describe('private, observational coaching context', () => {
     }], [{ date: '2026-11-29', hrv: 62, menstrual_notes: 'SECRET' }], '2026-11-29');
     expect(evidence.state).toBe('observational_only');
     expect(JSON.stringify(evidence)).not.toContain('SECRET');
-    expect(evidence.recovery_observations?.hrv?.state).toBe('insufficient_personal_baseline');
+    expect(evidence.state === 'observational_only' && evidence.recovery_observations.hrv.state).toBe('insufficient_personal_baseline');
   });
   it('returns unavailable on invalid history', () => {
     expect(buildCoachingEvidence(null, [], '2026-11-29').state).toBe('unavailable');
