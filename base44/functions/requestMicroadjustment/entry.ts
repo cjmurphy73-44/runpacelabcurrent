@@ -53,8 +53,22 @@ Deno.serve(async (req) => {
       // Base44 bulkUpdate is not transactional. Readback and recovery must be
       // verified in hosted acceptance before allowing this endpoint in staging.
       await base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate(approval.updates);
+      // Base44 bulk updates are not atomic. Never claim success without a
+      // direct owner-scoped readback of every modified session.
+      const checked = await Promise.all(approval.updates.map(async update => {
+        const row = await base44.asServiceRole.entities.TrainingPlanSession.get(update.id);
+        return row?.athlete_id === athlete_id && row?.id === update.id &&
+          row?.status === 'modified' &&
+          row?.prescribed_duration_minutes === update.prescribed_duration_minutes &&
+          (!update.prescribed_intensity_zone ||
+            row?.prescribed_intensity_zone === update.prescribed_intensity_zone);
+      }));
+      if (!checked.every(Boolean)) return Response.json({
+        error: 'Plan update could not be fully verified. Reload the schedule and contact support before retrying.',
+        state: 'verification_failed',
+      }, { status: 503 });
       return Response.json({ success: true, mode, adjusted: approval.updates,
-        warning: 'Confirm the updated schedule before relying on these changes.' });
+        warning: 'Changes were read back from your schedule.' });
     }
 
     // Athlete-scoped, bounded readings. Never query private journal entities.
