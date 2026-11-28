@@ -27,6 +27,7 @@ function fixture(actor = 'ownerA', delay = false) {
     AthleteProfile: {
       get: vi.fn(async () => ({ id: 'athleteA', created_by_id: 'ownerA' })),
     },
+    CoachAthleteAssignment: { filter: vi.fn(async () => []) },
     TrainingPlanSession: {
       filter: vi.fn(async () => [current]),
       get: vi.fn(async () => ({ ...current })),
