@@ -60,7 +60,7 @@ describe("dashboard coaching requests", () => {
 
     view.unmount();
     render(briefing(client));
-    expect(screen.getByText("Keep your easy runs easy.")).toBeTruthy();
+    expect(screen.getByText("You recorded two sessions.")).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 });
