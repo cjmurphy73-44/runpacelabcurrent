@@ -1,13 +1,12 @@
 import AthletePlanAdjustmentReview from '@/components/trainingplan/AthletePlanAdjustmentReview';
-import React, { useState } from "react";
+import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
 import { downloadWorkoutFile } from "@/services/workoutExport";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import moment from "moment";
-import { ChevronLeft, ChevronRight, Download, Sparkles } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { useCoachInjurySignal } from "@/hooks/useCoachInjurySignal";
 import CoachHoldCard from "@/components/dashboard/CoachHoldCard";
 import { useSubscription } from "@/hooks/useSubscription";
