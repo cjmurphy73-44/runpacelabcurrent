@@ -1,10 +1,10 @@
-import { getAuthorizedAthlete, isRecordId } from '../../shared/ownership.ts';
-import { assertPaidPlan } from '../../shared/planGate.ts';
-import { claimRateLimit } from '../../shared/rateLimit.ts';
-import { validateAdjustments } from '../../shared/planValidation.ts';
-import { validateAthleteApproval } from '../../shared/athletePlanApproval.ts';
-import { buildCoachingEvidence } from '../../shared/coachingEvidence.ts';
-import { signPlanProposal, verifyPlanProposal } from '../../shared/planProposalSignature.ts';
+import { getAuthorizedAthlete, isRecordId } from './ownership.ts';
+import { assertPaidPlan } from './planGate.ts';
+import { claimRateLimit } from './rateLimit.ts';
+import { validateAdjustments } from './planValidation.ts';
+import { validateAthleteApproval } from './athletePlanApproval.ts';
+import { buildCoachingEvidence } from './coachingEvidence.ts';
+import { signPlanProposal, verifyPlanProposal } from './planProposalSignature.ts';
 
 export async function handleMicroadjustment(base44: any, req: Request, config: { signingKey?: string } = {}) {
   try {
