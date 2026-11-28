@@ -3,6 +3,7 @@ import { getAuthorizedAthlete, isRecordId } from '../../shared/ownership.ts';
 import { assertPaidPlan } from '../../shared/planGate.ts';
 import { claimRateLimit } from '../../shared/rateLimit.ts';
 import { validateAdjustments } from '../../shared/planValidation.ts';
+import { validateAthleteApproval } from '../../shared/athletePlanApproval.ts';
 
 Deno.serve(async (req) => {
   try {
@@ -34,31 +35,17 @@ Deno.serve(async (req) => {
     // Approval is a separate, explicit athlete action. The client must show the
     // proposal before calling this path. Neither AI output nor a coach can approve.
     if (mode === 'approve') {
-      if (!Array.isArray(approved_adjustments) || approved_adjustments.length === 0 || approved_adjustments.length > 3) {
-        return Response.json({ error: 'An explicit, non-empty selection is required' }, { status: 400 });
-      }
-      const ids = approved_adjustments.map((a) => a?.id);
-      if (new Set(ids).size !== ids.length) return Response.json({ error: 'Duplicate session ids' }, { status: 400 });
-      // Avoid applying stale changes to a session updated since the preview.
-      for (const adjustment of approved_adjustments) {
-        const session = upcoming.find((s) => s.id === adjustment?.id);
-        if (!session || adjustment.expected_date !== session.date ||
-          adjustment.expected_duration_minutes !== session.prescribed_duration_minutes ||
-          adjustment.expected_intensity_zone !== (session.prescribed_intensity_zone || '')) {
-          return Response.json({ error: 'Plan changed; request a new proposal' }, { status: 409 });
-        }
-      }
-      const validation = validateAdjustments(approved_adjustments, upcoming);
-      if (validation.rejected.length || validation.accepted.length !== approved_adjustments.length) {
-        return Response.json({ error: 'Invalid approved adjustment', rejected: validation.rejected }, { status: 400 });
+      const approval = validateAthleteApproval(approved_adjustments, upcoming);
+      if (!approval.ok) {
+        return Response.json({ error: approval.reason }, { status: approval.reason === 'stale_session' ? 409 : 400 });
       }
       if (!claimRateLimit(`micro-approval:${user.id}`, 10, 60 * 60_000)) {
         return Response.json({ error: 'Rate limit exceeded' }, { status: 429 });
       }
       // Base44 bulkUpdate is not transactional. Readback and recovery must be
       // verified in hosted acceptance before allowing this endpoint in staging.
-      await base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate(validation.accepted);
-      return Response.json({ success: true, mode, adjusted: validation.accepted,
+      await base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate(approval.updates);
+      return Response.json({ success: true, mode, adjusted: approval.updates,
         warning: 'Confirm the updated schedule before relying on these changes.' });
     }
 
