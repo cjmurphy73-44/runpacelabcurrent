@@ -62,16 +62,15 @@ export default function AthletePlanAdjustmentReview({ athleteId, onApplied, disa
         <div className="space-y-3">
           <p className="text-sm">{proposal.summary || 'Review each suggestion before approving.'}</p>
           <p className="text-xs text-muted-foreground">
-            Evidence quality: {proposal.evidence?.confidence || 'limited'}. Suggestions expire after 10 minutes.
+            Evidence quality: {proposal.evidence?.confidence || 'limited'}. Choose one proposed session change at a time. Suggestions expire after 10 minutes.
             Missing recordings and recovery signals may affect the result.
           </p>
           {proposal.proposed.length === 0 && <p role="status" className="text-sm">No supported changes were proposed.</p>}
           {proposal.proposed.map(p => (
             <label key={p.id} className="flex items-start gap-3 rounded-lg border p-3 cursor-pointer">
-              <input type="checkbox" className="mt-1" checked={selected.includes(p.id)}
+              <input type="radio" name="coaching-approval-selection" className="mt-1" checked={selected.includes(p.id)}
                 disabled={!proposal.approval_available || busy}
-                onChange={e => setSelected(previous =>
-                  e.target.checked ? [...previous, p.id] : previous.filter(id => id !== p.id))} />
+                onChange={e => setSelected(e.target.checked ? [p.id] : [])} />
               <span className="space-y-1 text-sm">
                 <span className="block font-medium">{p.sport} · {p.date}</span>
                 <span className="block">From {p.expected_duration_minutes} min ({p.expected_intensity_zone || 'unspecified'})
