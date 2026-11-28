@@ -30,7 +30,10 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
       .slice(0, 3);
 
     if (upcoming.length === 0) {
-      return Response.json({ success: true, mode, message: 'No upcoming pending sessions to adjust', proposed: [], adjusted: [] });
+      if (mode === 'approve') {
+        return Response.json({ error: 'No pending sessions remain. Refresh the plan before approving.', state: 'stale_session' }, { status: 409 });
+      }
+      return Response.json({ success: true, mode: 'preview', approval_available: false, requires_athlete_approval: true, message: 'No upcoming pending sessions to adjust', proposed: [], adjusted: [] });
     }
 
     // Approval is a separate, explicit athlete action. The client must show the
