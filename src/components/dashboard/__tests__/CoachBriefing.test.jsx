@@ -53,7 +53,7 @@ describe("dashboard coaching requests", () => {
     const view = render(briefing(client));
     expect(mocks.invoke).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Generate briefing" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(await screen.findByText("You recorded two sessions.")).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
     expect(mocks.invoke).toHaveBeenLastCalledWith("coachBriefing", { athlete_id: "athlete-profile" });
