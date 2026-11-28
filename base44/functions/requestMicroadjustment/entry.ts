@@ -4,6 +4,8 @@ import { assertPaidPlan } from '../../shared/planGate.ts';
 import { claimRateLimit } from '../../shared/rateLimit.ts';
 import { validateAdjustments } from '../../shared/planValidation.ts';
 import { validateAthleteApproval } from '../../shared/athletePlanApproval.ts';
+import { buildCoachingEvidence } from '../../shared/coachingEvidence.ts';
+import { signPlanProposal, verifyPlanProposal } from '../../shared/planProposalSignature.ts';
 
 Deno.serve(async (req) => {
   try {
@@ -18,6 +20,7 @@ Deno.serve(async (req) => {
     const athlete = await getAuthorizedAthlete(base44, user, athlete_id);
     if (!athlete || athlete.created_by_id !== user.id) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
 
+    const signingKey = Deno.env.get('PLAN_APPROVAL_SIGNING_KEY') || '';
     const gate = await assertPaidPlan(base44, user);
     if (!gate.ok) return Response.json({ error: 'Micro-adjustments require a Pro plan.', plan: gate.plan }, { status: 402 });
 
@@ -35,6 +38,11 @@ Deno.serve(async (req) => {
     // Approval is a separate, explicit athlete action. The client must show the
     // proposal before calling this path. Neither AI output nor a coach can approve.
     if (mode === 'approve') {
+      if (!signingKey || signingKey.length < 32) return Response.json({ error: 'Approval not configured' }, { status: 503 });
+      if (!Array.isArray(approved_adjustments) || !(await Promise.all(approved_adjustments.map(
+        a => verifyPlanProposal(signingKey, user.id, athlete_id, a)))).every(Boolean)) {
+        return Response.json({ error: 'Proposal missing, altered or expired; preview again' }, { status: 409 });
+      }
       const approval = validateAthleteApproval(approved_adjustments, upcoming);
       if (!approval.ok) {
         return Response.json({ error: approval.reason }, { status: approval.reason === 'stale_session' ? 409 : 400 });
@@ -49,18 +57,30 @@ Deno.serve(async (req) => {
         warning: 'Confirm the updated schedule before relying on these changes.' });
     }
 
-    // Never accept client-supplied load or readiness as measured evidence.
-    const tsb = typeof athlete.current_tsb === 'number' && Number.isFinite(athlete.current_tsb)
-      ? athlete.current_tsb : null;
-    const recentBiometrics = (await base44.asServiceRole.entities.BiometricTelemetry.filter({ athlete_id: athlete_id }, '-date', 3))
-      .map((b) => ({ date: b.date, hrv_ms: b.hrv_ms, sleep_score: b.sleep_score }));
+    // Athlete-scoped, bounded readings. Never query private journal entities.
+    const earliest = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+    const entities = base44.asServiceRole.entities;
+    const [workouts, recovery] = await Promise.all([
+      entities.WorkoutSession.filter({ athlete_id, date: { $gte: earliest } }, '-date', 251),
+      entities.DailyMetrics.filter({ athlete_id, date: { $gte: earliest } }, '-date', 251),
+    ]);
+    if (!Array.isArray(workouts) || !Array.isArray(recovery) ||
+      workouts.length > 250 || recovery.length > 250 ||
+      workouts.some(w => w.athlete_id !== athlete_id) ||
+      recovery.some(w => w.athlete_id !== athlete_id)) {
+      return Response.json({ state: 'unavailable', reason: 'athlete_history_unavailable' }, { status: 503 });
+    }
+    const evidence = buildCoachingEvidence(workouts, recovery, today);
+    if (evidence.state === 'unavailable') {
+      return Response.json({ state: 'unavailable', reason: 'athlete_evidence_unavailable' }, { status: 503 });
+    }
 
     if (!claimRateLimit(`micro-adjustment:${user.id}`, 10, 60 * 60_000)) {
       return Response.json({ error: 'Rate limit exceeded' }, { status: 429 });
     }
 
     const llmResult = await base44.integrations.Core.InvokeLLM({
-      prompt: `Athlete's recorded Training Stress Balance (TSB/Form) is ${tsb === null ? 'unavailable' : tsb}. TSB is a modelled estimate, not a diagnosis. If unavailable or recovery context is sparse, propose conservative no-change options and state uncertainty. Here are the next ${upcoming.length} prescribed training sessions: ${JSON.stringify(upcoming.map((s) => ({ id: s.id, date: s.date, sport: s.sport, duration: s.prescribed_duration_minutes, zone: s.prescribed_intensity_zone })))}. Here is the athlete's past 3 days of recovery telemetry (most recent first): ${JSON.stringify(recentBiometrics)}. If TSB is very negative (below -20), the athlete is overly fatigued: reduce duration and/or intensity zone for these sessions. If TSB is strongly positive (above +25), the athlete is very fresh and can hold or slightly increase load. Otherwise keep sessions mostly unchanged. IMPORTANT SAFETY OVERRIDE: if recent HRV is notably depressed compared to other days in this telemetry, or sleep_score falls below 60, you MUST downscale any planned high-intensity (Z4/Z5) sessions in the next 3 days to low-intensity active recovery (Z1/Z2), reduce duration accordingly, and write a rationale that explicitly cites the low HRV/sleep as the physiological reason for the override. Return an adjustment for every session id listed.`,
+      prompt: `You are an endurance coach. Use ONLY the following deterministic, owner-scoped observations. All observations are descriptive, and uncertainty must be stated. Do not diagnose illness, injury, hormone state or overtraining. Never infer an athlete's menstrual data, private health journal, or unrecorded sessions. If there is insufficient relevant evidence, propose no change. Avoid progression increases on weak evidence. Do not assume sleep or HRV changes cause fatigue. Return a bounded suggestion for each session, with rationale grounded in actual present observations.\nEVIDENCE: ${JSON.stringify(evidence)}\nUPCOMING SESSIONS: ${JSON.stringify(upcoming.map(s => ({ id:s.id,date:s.date,sport:s.sport,duration:s.prescribed_duration_minutes,zone:s.prescribed_intensity_zone })))}\nNo automatic changes are authorized. Athlete must review and approve separately.`,
       response_json_schema: {
         type: 'object',
         properties: {
@@ -87,26 +107,29 @@ Deno.serve(async (req) => {
     // write sessions, messages or athlete data in preview mode.
     const candidates = Array.isArray(llmResult?.adjustments) ? llmResult.adjustments : [];
     const validation = validateAdjustments(candidates, upcoming);
-    const proposed = validation.accepted.map((change) => {
+    const proposedUnsigned = validation.accepted.map((change) => {
       const session = upcoming.find((s) => s.id === change.id);
       return {
-        id: change.id,
-        date: session.date,
-        sport: session.sport,
+        id: change.id, date: session.date, sport: session.sport,
         expected_date: session.date,
         expected_duration_minutes: session.prescribed_duration_minutes,
         expected_intensity_zone: session.prescribed_intensity_zone || '',
         new_duration_minutes: change.prescribed_duration_minutes,
         new_intensity_zone: change.prescribed_intensity_zone || session.prescribed_intensity_zone || '',
         rationale: change.rationale_text,
-        provenance: ['athlete_plan', 'recorded_tsb_if_available', 'recent_biometrics_if_available'],
-        confidence: 'limited',
+        provenance: ['recorded_workouts', 'recorded_daily_metrics', 'athlete_plan'],
+        confidence: evidence.confidence,
       };
     });
-    return Response.json({ success: true, mode: 'preview', requires_athlete_approval: true,
+    const approvalAvailable = signingKey.length >= 32;
+    const proposed = await Promise.all(proposedUnsigned.map(async proposal => ({
+      ...proposal,
+      ...(approvalAvailable ? await signPlanProposal(signingKey, user.id, athlete_id, proposal) : {}),
+    })));
+    return Response.json({ success: true, mode: 'preview', requires_athlete_approval: true, approval_available: approvalAvailable, evidence,
       proposed, rejected: validation.rejected,
       summary: typeof llmResult?.summary === 'string' ? llmResult.summary : '',
-      evidence_limits: ['Recovery records may be missing or sparse.',
+      evidence_limits: ['Approval requires a configured server signing key and hosted verification.', 'Recovery records may be missing or sparse.',
         'Modelled TSB is not a direct measure of fatigue.',
         'No schedule changes occur unless the athlete explicitly approves.'] });
   } catch (error) {
