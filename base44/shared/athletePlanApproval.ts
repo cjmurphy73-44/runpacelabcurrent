@@ -2,7 +2,7 @@ import { validateAdjustments } from './planValidation.ts';
 
 /** Pure gate: explicit selection, fresh snapshot and all-or-nothing validation. */
 export function validateAthleteApproval(input: unknown, upcoming: any[]) {
-  if (!Array.isArray(input) || input.length === 0 || input.length > 3) {
+  if (!Array.isArray(input) || input.length !== 1) {
     return { ok: false as const, reason: 'selection_required', updates: [] };
   }
   const ids = input.map((item: any) => item?.id);
