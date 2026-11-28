@@ -109,4 +109,23 @@ describe('Sprint 4 authenticated HTTP coaching integration', () => {
     expect(result.code).toBe(409);
     expect(a.writes).toHaveLength(0);
   });
+  it('rejects approval after all pending sessions disappear without writing', async () => {
+    const a = fixture();
+    const p = await a.call({ athlete_id: 'athleteA', mode: 'preview' });
+    (a.entities.TrainingPlanSession.filter as any).mockResolvedValueOnce([]);
+    const result = await a.call({ athlete_id: 'athleteA', mode: 'approve',
+      approved_adjustments: p.data.proposed });
+    expect(result.code).toBe(409);
+    expect(result.data.state).toBe('stale_session');
+    expect(a.writes).toHaveLength(0);
+  });
+  it('rejects a multi-session approval batch before writes', async () => {
+    const a = fixture();
+    const p = await a.call({ athlete_id: 'athleteA', mode: 'preview' });
+    const result = await a.call({ athlete_id: 'athleteA', mode: 'approve',
+      approved_adjustments: [p.data.proposed[0], p.data.proposed[0]] });
+    expect(result.code).toBe(400);
+    expect(a.writes).toHaveLength(0);
+  });
+
 });
