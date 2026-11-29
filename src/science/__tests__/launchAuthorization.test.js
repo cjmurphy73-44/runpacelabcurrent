@@ -54,7 +54,7 @@ async function invoke(name, base44, body) {
   }
   let handler;
   runInNewContext(await bundles.get(name), {
-    base44, Request, Response, TextDecoder,
+    base44, Request, Response, TextDecoder, TextEncoder, crypto,
     console: { error: vi.fn(), warn: vi.fn(), log: vi.fn() },
     Deno: { serve: fn => { handler = fn; }, env: { get: () => undefined } },
   });
