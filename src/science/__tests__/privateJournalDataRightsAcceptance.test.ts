@@ -99,4 +99,22 @@ describe('privacy retention and data rights with collection disabled',()=>{
       request({action:'erase_all',confirm:'DELETE'}),false);
     expect((await res.json()).permanent_erasure_verified).toBe(false);
   });
+  it('verifies a single day is absent after deletion while collection is disabled',async()=>{
+    const f=fixture();
+    const res=await handleAthleteHealthJournal(f.base44,
+      request({action:'delete_day',date:'2026-11-21'}),false);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      deleted:true,removed_from_active_journal:true,permanent_erasure_verified:false,
+    });
+    expect(f.getRows()).toHaveLength(0);
+  });
+  it('refuses a falsely acknowledged single-day deletion',async()=>{
+    const f=fixture({persistDelete:false});
+    const res=await handleAthleteHealthJournal(f.base44,
+      request({action:'delete_day',date:'2026-11-21'}),false);
+    expect(res.status).toBe(503);
+    expect(f.getRows()).toHaveLength(1);
+  });
+
 });
