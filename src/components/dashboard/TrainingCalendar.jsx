@@ -1,7 +1,6 @@
-import React, { useState } from "react";
+import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
 import { downloadWorkoutFile } from "@/services/workoutExport";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -15,9 +14,7 @@ import { loadActiveSchedule } from "@/services/activeSchedule";
 
 const ZONE_TRIMP_FACTOR = { Z1: 0.5, Z2: 0.7, Z3: 0.9, Z4: 1.1, Z5: 1.3 };
 
-export default function TrainingCalendar({ athleteId, currentTsb, startDate, onChangeWeek }) {
-  const [adjustError, setAdjustError] = useState("");
-  const [requesting, setRequesting] = useState(false);
+export default function TrainingCalendar({ athleteId, startDate, onChangeWeek }) {
   const injury = useCoachInjurySignal(athleteId);
   const { plan } = useSubscription();
 
@@ -30,18 +27,6 @@ export default function TrainingCalendar({ athleteId, currentTsb, startDate, onC
   });
   const { plan: activePlan, sessions = [], workoutBySession = {} } = schedule.data ?? {};
 
-  const requestMicroadjustment = async () => {
-    setRequesting(true);
-    setAdjustError("");
-    try {
-      await base44.functions.invoke("requestMicroadjustment", { athlete_id: athleteId, current_tsb: currentTsb });
-      await schedule.refetch();
-    } catch (error) {
-      setAdjustError(error?.response?.data?.error || "Could not adjust the schedule.");
-    } finally {
-      setRequesting(false);
-    }
-  };
 
   return (
     <div className="space-y-4">
@@ -49,7 +34,7 @@ export default function TrainingCalendar({ athleteId, currentTsb, startDate, onC
         injury={injury}
         compact
         hideWhenNone
-        swappedLabel="Running days below are replaced by rest or easy cross-training."
+        swappedLabel="Running remains paused; cross-training is not automatically cleared."
       />
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h2 className="text-base font-heading font-semibold">{startDate === today ? "Next 7 days" : `Week of ${moment(startDate).format("MMM D, YYYY")}`}</h2>
@@ -65,13 +50,14 @@ export default function TrainingCalendar({ athleteId, currentTsb, startDate, onC
       </div>
       {activePlan && startDate === today && (
         <FeatureGate feature="adaptive_replan" plan={plan} compact>
-          <Button size="sm" variant="outline" onClick={requestMicroadjustment} disabled={requesting} className="gap-1.5">
-            <Sparkles className="w-3.5 h-3.5" />
-            {requesting ? "Adjusting…" : "AI Microadjustment"}
+          <Button asChild size="sm" variant="outline" className="gap-1.5 min-h-11">
+            <Link to="/plan">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              Review coaching suggestions
+            </Link>
           </Button>
         </FeatureGate>
       )}
-      {adjustError && <p role="alert" className="text-sm text-destructive">{adjustError}</p>}
       {schedule.isPending ? (
         <p className="text-sm text-muted-foreground">Loading...</p>
       ) : schedule.isError ? (
