@@ -58,10 +58,13 @@ export function auditWorkoutProvenance(rows: unknown) {
     examined_rows:rows.length,
     sources:providers, formats, counts:sourceCounts,
     conflicting_recording_identity:sourceCounts.collisions>0,
+    durable_recording_coverage: { state:'not_verified', verified_full_recordings:0,
+      reason:'no_complete_manifest_and_chunk_readback_in_this_api' },
     trustworthy_longitudinal_uniqueness:sourceCounts.collisions===0 && sourceCounts.invalid_identity===0,
     uncertainty:[
       'Provider activity IDs and file hashes are checked only when present; missing identifiers do not establish uniqueness.',
       'A stream load flag with HR coverage does not prove the original sample recording is durably stored or complete.',
+      'Complete durability requires owner-scoped immutable manifest, exhaustive chunk reads and cryptographic full-stream verification.',
       'Provider metadata cannot establish current connection state, checkout availability, or original-file integrity.',
       'Duplicate source identities require reconciliation rather than silently doubling longitudinal workload.',
     ],
