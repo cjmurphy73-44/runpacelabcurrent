@@ -36,7 +36,9 @@ export default function TodaySessionCard({ athlete, schedule }) {
   const paceZone = isRunning ? plan?.pace_zones?.find((z) => z.zone === session?.prescribed_intensity_zone) : null;
   // A coach hold pauses running: the run day is replaced by the hold card, which shows
   // why it is on, lets the athlete read the coach's own words and clear it in one tap.
-  const runOnHold = injury.level === "hold" && isRunning && !status;
+  // Unknown coach status is not clearance to display an executable run target.
+  const runOnHold = isRunning && !status &&
+    (injury.level === "hold" || injury.loading || injury.unavailable);
 
   return (
     <Card className="h-full border-border shadow-sm">
@@ -49,7 +51,7 @@ export default function TodaySessionCard({ athlete, schedule }) {
           hideWhenNone
           swappedLabel={
             runOnHold
-              ? `Today's planned run is paused. Follow your individual clinical or coaching restrictions; cross-training is not automatically cleared.`
+              ? (injury.level === "hold" ? "Today's planned run is paused. Follow your individual clinical or coaching restrictions; cross-training is not automatically cleared." : "Running restrictions could not be verified. Review your coaching status before following this session.")
               : "A running hold is recorded. Check current restrictions with your coach or clinician before resuming or substituting training."
           }
         />
