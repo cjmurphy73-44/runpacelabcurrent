@@ -50,7 +50,7 @@ describe('provider recording metadata and source audits',()=>{
    expect(e.counts.provider_identified).toBe(0);
  });
  it('suppresses longitudinal comparison when duplicate provenance conflicts',()=>{
-   const rows=[0,2,7,9,14,16,21,23,28,30,35,37,42,44,49,51]
+   const rows:any[]=[0,2,7,9,14,16,21,23,28,30,35,37,42,44,49,51]
      .map((n,i)=>run('r'+i,n,{duration_minutes:n<28?30:60,
        source_provider:'coros',provider_activity_id:'run:'+i}));
    let clean=buildCombinedAthleteUnderstanding(rows,[],TODAY,[]);
@@ -64,7 +64,7 @@ describe('provider recording metadata and source audits',()=>{
 });
 describe('owner-scoped HTTP provider provenance evidence',()=>{
   it('requests metadata fields and never returns identifiers or journal records',async()=>{
-    const work=vi.fn(async()=>[run('a',0,{source_provider:'coros',provider_activity_id:'Run:SECRET-123'})]);
+    const work=vi.fn(async (..._args:any[])=>[run('a',0,{source_provider:'coros',provider_activity_id:'Run:SECRET-123'})]);
     const entities={
       User:{get:vi.fn(async()=>({id:'u',data:{}}))},
       AthleteProfile:{filter:vi.fn(async()=>[{id:'athleteA',created_by_id:'u'}])},
