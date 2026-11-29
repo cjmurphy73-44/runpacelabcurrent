@@ -209,10 +209,16 @@ export async function handleAthleteHealthJournal(base44: any, req: Request, enab
     const rows = await entries.filter({ athlete_id: athlete.id, date: input.date }, '-date', 3);
     if (!Array.isArray(rows) || rows.length > 1) throw new Error('Unexpected journal day state');
     for (const row of rows) {
-      if (row.athlete_id !== athlete.id || row.date !== input.date) throw new Error('Unexpected journal row');
+      if (row.athlete_id !== athlete.id || row.date !== input.date || !row.id) throw new Error('Unexpected journal row');
       await entries.delete(row.id);
     }
-    return reply({ deleted: true, date: input.date });
+    // Do not equate a delete acknowledgement with a durable deletion.
+    const verifyDay = await entries.filter({ athlete_id: athlete.id, date: input.date }, '-date', 1);
+    if (!Array.isArray(verifyDay) || verifyDay.length !== 0) {
+      throw new Error('Journal day deletion could not be verified');
+    }
+    return reply({ deleted: true, date: input.date, removed_from_active_journal: true,
+      permanent_erasure_verified: false });
   } catch (error) {
     console.error('athleteHealthJournal failed:', error instanceof Error ? error.name : 'StorageError');
     return reply({ error: 'Private journal operation could not be completed' }, 503);
