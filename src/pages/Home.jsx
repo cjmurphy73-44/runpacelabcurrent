@@ -40,6 +40,7 @@ import CalibrationMeter from "@/components/dashboard/CalibrationMeter";
 import FirstDataPanel from "@/components/onboarding/FirstDataPanel";
 import PlannedActualReconciliation from "@/components/dashboard/PlannedActualReconciliation";
 import CoachBriefing from "@/components/dashboard/CoachBriefing";
+import AthleteEvidencePanel from "@/components/dashboard/AthleteEvidencePanel";
 import PhysiologyStrip from "@/components/dashboard/PhysiologyStrip";
 import WearableSyncBar from "@/components/dashboard/WearableSyncBar";
 import AnomalyAlertBanner from "@/components/dashboard/AnomalyAlertBanner";
@@ -266,6 +267,10 @@ export default function Home() {
         </section>
 
         <section className="space-y-3">
+          <WidgetBoundary name="Recorded training evidence"><AthleteEvidencePanel athlete={athlete} /></WidgetBoundary>
+        </section>
+
+        <section className="space-y-3">
           <SectionHeading title="Coaching" icon={MessageCircle} action={
             <Link to="/coach" className="inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline">
               Open coach <ArrowRight className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -277,7 +282,7 @@ export default function Home() {
         {/* 4, Coach notes (collapsible) */}
         <CollapsibleSection
           title="Coach notes"
-          subtitle="Advice & AI messages tuned to your trend"
+          subtitle="Recorded observations and historical coach messages"
           icon={MessageCircle}
           deep
         >
@@ -289,8 +294,8 @@ export default function Home() {
 
         {/* 5, Load & Form (deep, collapses in Simplified mode) */}
         <CollapsibleSection
-          title={isGeek ? "Load & Form (CTL / ATL / TSB)" : "Fitness & freshness over time"}
-          subtitle={isGeek ? "Chronic, acute and balance of training stress" : "How fit and how fresh you are"}
+          title={isGeek ? "Load & Form (CTL / ATL / TSB)" : "Modelled training load over time"}
+          subtitle={isGeek ? "Modelled chronic, acute and balance of training stress" : "Recorded load response, not a fitness or recovery diagnosis"}
           icon={TrendingUp}
           deep
         >
