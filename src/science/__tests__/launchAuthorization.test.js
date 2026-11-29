@@ -101,10 +101,8 @@ function fixture(user, grant) {
 const functions = [
   ['generateTrainingPlan', { athlete_id: athleteId }],
   ['commitTrainingPlan', { plan_id: draft.id }],
-  ['requestMicroadjustment', { athlete_id: athleteId }],
   ['generateRaceStrategy', { athlete_id: athleteId, event_type: '5K' }],
   ['refreshTelemetryState', { athlete_id: athleteId }],
-  ['autoReplanOnDeviation', { session_id: 'session-fixture' }],
 ];
 
 describe('recovery entry authorization', () => {
@@ -170,6 +168,34 @@ describe.each(functions)('%s authorization', (name, payload) => {
     expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
     expect(base44.asServiceRole.connectors.getConnection).not.toHaveBeenCalled();
     if (!user) expect(entities.AthleteProfile.get).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('retired legacy AI write authorization', () => {
+  it.each([
+    ['autoReplanOnDeviation', { session_id: 'session-fixture' }],
+    ['requestMicroadjustment', { athlete_id: athleteId, mode: 'approve', approved_adjustments: [] }],
+  ])('%s cannot write any athlete plan with a valid authenticated owner', async (name, payload) => {
+    const base44 = fixture(owner);
+    const response = await invoke(name, base44, payload);
+    // The former autonomous entry is permanently retired (409); the new
+    // approval entry fails closed until hosted write acceptance (503).
+    expect(response.status).toBe(name === 'autoReplanOnDeviation' ? 409 : 503);
+    expect(base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate).not.toHaveBeenCalled();
+    expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+    expect(base44.asServiceRole.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['autoReplanOnDeviation', { session_id: 'session-fixture' }],
+    ['requestMicroadjustment', { athlete_id: athleteId, mode: 'approve', approved_adjustments: [] }],
+  ])('%s rejects anonymous and foreign requests with no mutation', async (name, payload) => {
+    for (const [actor, expected] of [[null, 401], [unrelated, 404]]) {
+      const base44 = fixture(actor);
+      expect((await invoke(name, base44, payload)).status).toBe(expected);
+      expect(base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate).not.toHaveBeenCalled();
+      expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+    }
   });
 });
 
