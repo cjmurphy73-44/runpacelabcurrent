@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { auditWorkoutProvenance } from '../../../base44/shared/workoutProvenanceAudit';
 import { buildCombinedAthleteUnderstanding, handleAthleteUnderstanding } from '../../../base44/shared/athleteUnderstanding';
 const TODAY='2026-11-29';
-const date=n=>new Date(Date.parse(TODAY+'T00:00:00Z')-n*86400000).toISOString().slice(0,10);
-const run=(id,n,extra={})=>({
+const date=(n:number)=>new Date(Date.parse(TODAY+'T00:00:00Z')-n*86400000).toISOString().slice(0,10);
+const run=(id:string,n:number,extra:Record<string,any>={})=>({
  id, athlete_id:'athleteA', date:date(n), sport:'running',
  duration_minutes:45, distance_km:8, avg_hr:140, load_source:'summary',
  load_coverage_pct:0, ...extra,
