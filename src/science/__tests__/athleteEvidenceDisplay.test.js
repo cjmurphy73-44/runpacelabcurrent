@@ -18,6 +18,7 @@ const fixture = (changes={}) => ({
     state:"evidence_bound",running_volume:"descriptive_recorded_minutes",
     warning_codes:[],...(changes.science_evidence_gate||{}),
   },
+  history:{state:"available",recorded_sports:{running:{sessions:7,minutes:350},cycling:{sessions:3,minutes:210},swimming:{sessions:2,minutes:90}}},
   workout_provenance:{
     state:"source_metadata_audit_only",
     counts:{hr_stream_coverage_reported:7,summary_estimated:2},
@@ -31,6 +32,8 @@ describe("Athlete Home verified evidence presentation",()=>{
    expect(x.state).toBe("available");
    expect(x.weeks.map(w=>w.age)).toEqual([7,6,5,4,3,2,1,0]);
    expect(x.volumeChange).toBe(-17.4);
+   expect(x.sports.map(s=>s.sport)).toEqual(["running","cycling","swimming"]);
+   expect(x.sportWindowDays).toBe(28);
    expect(x.notes.join(" ")).toMatch(/not a measure of fitness/);
  });
  it("withholds change percent when confidence gate says insufficient",()=>{
