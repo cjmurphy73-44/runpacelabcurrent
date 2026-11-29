@@ -31,7 +31,10 @@ export default function TodaySessionCard({ athlete, schedule }) {
   const status = SESSION_STATUS[session?.status];
 
   const recoveryObservation = observeTodayHrv(biometricTelemetry, today);
-  const isRunning = session?.sport?.toLowerCase() === "running";
+  // A running restriction covers the common running variants, not cycling/swimming.
+  const isRunning = ["running", "trail_running", "treadmill_running", "trail running", "treadmill running"].includes(
+    String(session?.sport ?? "").trim().toLowerCase()
+  );
   // Pace zones in the plan are running-derived, so only apply them to running sessions.
   const paceZone = isRunning ? plan?.pace_zones?.find((z) => z.zone === session?.prescribed_intensity_zone) : null;
   // A coach hold pauses running: the run day is replaced by the hold card, which shows
