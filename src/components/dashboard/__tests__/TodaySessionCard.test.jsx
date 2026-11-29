@@ -84,3 +84,15 @@ it("a coach hold does not automatically allow cross-training or running", () => 
   expect(screen.queryByText(/rest or very easy cross-training until you're cleared/i)).toBeNull();
   expect(screen.queryByText(/Readiness is high/)).toBeNull();
 });
+
+it("does not present running targets as executable when coach status cannot load", () => {
+  const date = moment().format("YYYY-MM-DD");
+  signals.injury = { level:"none", loading:false, unavailable:true, reload:vi.fn() };
+  showSchedule({...emptySchedule,plan,sessions:[{
+    id:"run",date,sport:"running",status:"pending",
+    prescribed_duration_minutes:50,prescribed_intensity_zone:"Z4",
+  }]});
+  expect(screen.getByText(/Coaching status unavailable/)).toBeTruthy();
+  expect(screen.queryByRole("heading", {name:"running"})).toBeNull();
+  expect(screen.getByText(/not a clearance/i)).toBeTruthy();
+});
