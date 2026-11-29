@@ -179,9 +179,9 @@ describe('retired legacy AI write authorization', () => {
   ])('%s cannot write any athlete plan with a valid authenticated owner', async (name, payload) => {
     const base44 = fixture(owner);
     const response = await invoke(name, base44, payload);
-    // The former autonomous entry is permanently retired (409); the new
-    // approval entry fails closed until hosted write acceptance (503).
-    expect(response.status).toBe(name === 'autoReplanOnDeviation' ? 409 : 503);
+    // Both paths refuse a mutation: the old entry is retired, while the new
+    // entry detects a stale or missing upcoming schedule in this fixture.
+    expect(response.status).toBe(409);
     expect(base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate).not.toHaveBeenCalled();
     expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
     expect(base44.asServiceRole.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
