@@ -3,6 +3,7 @@ import { evidenceAwareAthleteContext } from './athleteEvidence.ts';
 import { summarizeCalendarResponse } from './calendarAdaptation.ts';
 import { compareMatchedEffort } from './efficiencyComparisons.ts';
 import { runningFitnessEvidence } from './runningFitnessEvidence.ts';
+import { longitudinalRunningResponse, classifyCoachingInterruption } from './longitudinalRunning.ts';
 
 // Owner-only read API. Never retrieve the menstrual journal or include its
 // existence, contents, or consent state in any analysis or AI prompt.
@@ -40,6 +41,7 @@ async function readScoped(entity: any, athleteId: string, fields: string[], maxR
 
 export function buildCombinedAthleteUnderstanding(
   workouts: any[], recovery: any[], referenceDate: string,
+  coaching: any[] | null = null,
 ) {
   const evidence = evidenceAwareAthleteContext(workouts, recovery, referenceDate);
   if (evidence.state !== 'available') {
@@ -50,13 +52,16 @@ export function buildCombinedAthleteUnderstanding(
   const cycling = compareMatchedEffort(workouts, referenceDate, 'cycling');
   return {
     state: 'observational_only',
-    schema_version: 2,
+    schema_version: 3,
     reference_date: referenceDate,
     time_basis: 'UTC_calendar_day',
     history: evidence,
     calendar_load_response: calendar,
     matched_efforts: { running, cycling },
     running_fitness_evidence: runningFitnessEvidence(workouts, referenceDate),
+    longitudinal_running: longitudinalRunningResponse(workouts, referenceDate,
+      classifyCoachingInterruption(coaching, referenceDate),
+      { historyComplete: true, coachSourceComplete: Array.isArray(coaching) }),
     privacy: { journal_included: false, coach_access_to_journal: false },
     limits: [
       'This report is read-only and cannot diagnose health, injury, fertility or overtraining.',
@@ -77,15 +82,19 @@ export async function handleAthleteUnderstanding(base44: any, req: Request) {
       return reply({ error: 'Athlete not found' }, 404);
     }
     const entities = base44.asServiceRole.entities;
-    if (!entities.WorkoutSession || !entities.DailyMetrics) {
+    if (!entities.WorkoutSession || !entities.DailyMetrics || !entities.CoachMessage) {
       return reply({ state: 'unavailable', reason: 'data_source_unavailable' }, 503);
     }
-    const [workouts, recovery] = await Promise.all([
+    const [workouts, recovery, coaching] = await Promise.all([
       readScoped(entities.WorkoutSession, athlete.id, WORKOUT_FIELDS, MAX_WORKOUT_ROWS),
       readScoped(entities.DailyMetrics, athlete.id, HEALTH_FIELDS, MAX_RECOVERY_ROWS),
+      entities.CoachMessage.filter({ athlete_id: athlete.id }, '-created_date', 101, 0,
+        ['athlete_id', 'created_date', 'content_text', 'message_type']),
     ]);
+    if (!Array.isArray(coaching) || coaching.length > 100 ||
+      coaching.some(row => row?.athlete_id !== athlete.id)) throw new Error('Coaching provenance unavailable');
     const todayUtc = new Date().toISOString().slice(0, 10);
-    return reply(buildCombinedAthleteUnderstanding(workouts, recovery, todayUtc));
+    return reply(buildCombinedAthleteUnderstanding(workouts, recovery, todayUtc, coaching));
   } catch (error) {
     console.warn('athleteUnderstanding', error instanceof Error ? error.name : 'ReadFailure');
     return reply({ state: 'unavailable', reason: 'history_unavailable' }, 503);
