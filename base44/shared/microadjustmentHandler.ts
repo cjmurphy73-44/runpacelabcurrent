@@ -1,0 +1,168 @@
+import { getAuthorizedAthlete, isRecordId } from './ownership.ts';
+import { assertPaidPlan } from './planGate.ts';
+import { claimRateLimit } from './rateLimit.ts';
+import { validateAdjustments } from './planValidation.ts';
+import { validateAthleteApproval } from './athletePlanApproval.ts';
+import { buildCoachingEvidence } from './coachingEvidence.ts';
+import { signPlanProposal, verifyPlanProposal } from './planProposalSignature.ts';
+
+export async function handleMicroadjustment(base44: any, req: Request, config: { signingKey?: string; allowWrites?: boolean } = {}) {
+  try {
+    if (req.method !== 'POST') return Response.json({ error: 'Method not allowed' }, { status: 405 });
+    const user = await base44.auth.me().catch(() => null);
+    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).some(key => !['athlete_id','mode','approved_adjustments'].includes(key))) {
+      return Response.json({ error: 'Invalid request' }, { status: 400 });
+    }
+    const { athlete_id, mode = 'preview', approved_adjustments } = body;
+    if (mode !== 'preview' && mode !== 'approve') return Response.json({ error: 'Invalid mode' }, { status: 400 });
+    if (!isRecordId(athlete_id)) return Response.json({ error: 'athlete_id is required' }, { status: 400 });
+
+    const athlete = await getAuthorizedAthlete(base44, user, athlete_id);
+    if (!athlete || athlete.created_by_id !== user.id) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
+
+    const signingKey = config.signingKey ?? (globalThis as any).Deno?.env?.get?.('PLAN_APPROVAL_SIGNING_KEY') ?? '';
+    // Backend approval remains off until real hosted ownership, concurrency,
+    // mutation and readback acceptance has been independently completed.
+    // A signing key alone must never activate production plan writes.
+    const writesEnabled = config.allowWrites ??
+      ((globalThis as any).Deno?.env?.get?.('PLAN_APPROVED_MUTATIONS_ENABLED') === 'true');
+    const gate = await assertPaidPlan(base44, user);
+    if (!gate.ok) return Response.json({ error: 'Micro-adjustments require a Pro plan.', plan: gate.plan }, { status: 402 });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const pending = await base44.asServiceRole.entities.TrainingPlanSession.filter({ athlete_id, status: 'pending' });
+    const upcoming = pending
+      .filter((s) => s.date >= today)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(0, 3);
+
+    if (upcoming.length === 0) {
+      if (mode === 'approve') {
+        return Response.json({ error: 'No pending sessions remain. Refresh the plan before approving.', state: 'stale_session' }, { status: 409 });
+      }
+      return Response.json({ success: true, mode: 'preview', approval_available: false, requires_athlete_approval: true, message: 'No upcoming pending sessions to adjust', proposed: [], adjusted: [] });
+    }
+
+    // Approval is a separate, explicit athlete action. The client must show the
+    // proposal before calling this path. Neither AI output nor a coach can approve.
+    if (mode === 'approve') {
+      if (!writesEnabled) return Response.json({
+        error: 'Plan approvals are not enabled. Preview is read-only.',
+        state: 'approval_not_enabled',
+      }, { status: 503 });
+      if (!signingKey || signingKey.length < 32) return Response.json({ error: 'Approval not configured' }, { status: 503 });
+      if (!Array.isArray(approved_adjustments) || !(await Promise.all(approved_adjustments.map(
+        a => verifyPlanProposal(signingKey, user.id, athlete_id, a)))).every(Boolean)) {
+        return Response.json({ error: 'Proposal missing, altered or expired; preview again' }, { status: 409 });
+      }
+      const approval = validateAthleteApproval(approved_adjustments, upcoming);
+      if (!approval.ok) {
+        return Response.json({ error: approval.reason }, { status: approval.reason === 'stale_session' ? 409 : 400 });
+      }
+      if (!claimRateLimit(`micro-approval:${user.id}`, 10, 60 * 60_000)) {
+        return Response.json({ error: 'Rate limit exceeded' }, { status: 429 });
+      }
+      // Base44 bulkUpdate is not transactional. Readback and recovery must be
+      // verified in hosted acceptance before allowing this endpoint in staging.
+      await base44.asServiceRole.entities.TrainingPlanSession.bulkUpdate(approval.updates);
+      // Base44 bulk updates are not atomic. Never claim success without a
+      // direct owner-scoped readback of every modified session.
+      const checked = await Promise.all(approval.updates.map(async update => {
+        const row = await base44.asServiceRole.entities.TrainingPlanSession.get(update.id);
+        return row?.athlete_id === athlete_id && row?.id === update.id &&
+          row?.status === 'modified' &&
+          row?.prescribed_duration_minutes === update.prescribed_duration_minutes &&
+          (!update.prescribed_intensity_zone ||
+            row?.prescribed_intensity_zone === update.prescribed_intensity_zone);
+      }));
+      if (!checked.every(Boolean)) return Response.json({
+        error: 'Plan update could not be fully verified. Reload the schedule and contact support before retrying.',
+        state: 'verification_failed',
+      }, { status: 503 });
+      return Response.json({ success: true, mode, adjusted: approval.updates,
+        warning: 'Changes were read back from your schedule.' });
+    }
+
+    // Athlete-scoped, bounded readings. Never query private journal entities.
+    const earliest = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+    const entities = base44.asServiceRole.entities;
+    const [workouts, recovery] = await Promise.all([
+      entities.WorkoutSession.filter({ athlete_id, date: { $gte: earliest } }, '-date', 251),
+      entities.DailyMetrics.filter({ athlete_id, date: { $gte: earliest } }, '-date', 251),
+    ]);
+    if (!Array.isArray(workouts) || !Array.isArray(recovery) ||
+      workouts.length > 250 || recovery.length > 250 ||
+      workouts.some(w => w.athlete_id !== athlete_id) ||
+      recovery.some(w => w.athlete_id !== athlete_id)) {
+      return Response.json({ state: 'unavailable', reason: 'athlete_history_unavailable' }, { status: 503 });
+    }
+    const evidence = buildCoachingEvidence(workouts, recovery, today);
+    if (evidence.state === 'unavailable') {
+      return Response.json({ state: 'unavailable', reason: 'athlete_evidence_unavailable' }, { status: 503 });
+    }
+
+    if (!claimRateLimit(`micro-adjustment:${user.id}`, 10, 60 * 60_000)) {
+      return Response.json({ error: 'Rate limit exceeded' }, { status: 429 });
+    }
+
+    const llmResult = await base44.integrations.Core.InvokeLLM({
+      prompt: `You are an endurance coach. Use ONLY the following deterministic, owner-scoped observations. All observations are descriptive, and uncertainty must be stated. Do not diagnose illness, injury, hormone state or overtraining. Never infer an athlete's menstrual data, private health journal, or unrecorded sessions. If there is insufficient relevant evidence, propose no change. Avoid progression increases on weak evidence. Do not assume sleep or HRV changes cause fatigue. Return a bounded suggestion for each session, with rationale grounded in actual present observations.\nEVIDENCE: ${JSON.stringify(evidence)}\nUPCOMING SESSIONS: ${JSON.stringify(upcoming.map(s => ({ id:s.id,date:s.date,sport:s.sport,duration:s.prescribed_duration_minutes,zone:s.prescribed_intensity_zone })))}\nNo automatic changes are authorized. Athlete must review and approve separately.`,
+      response_json_schema: {
+        type: 'object',
+        properties: {
+          adjustments: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                new_duration_minutes: { type: 'number' },
+                new_intensity_zone: { type: 'string' },
+                rationale: { type: 'string' },
+              },
+              required: ['id', 'new_duration_minutes', 'rationale'],
+            },
+          },
+          summary: { type: 'string' },
+        },
+        required: ['adjustments', 'summary'],
+      },
+    });
+
+    // AI proposals are advisory only. Return a reviewable snapshot and never
+    // write sessions, messages or athlete data in preview mode.
+    const candidates = Array.isArray(llmResult?.adjustments) ? llmResult.adjustments : [];
+    const validation = validateAdjustments(candidates, upcoming);
+    const proposedUnsigned = validation.accepted.map((change) => {
+      const session = upcoming.find((s) => s.id === change.id);
+      return {
+        id: change.id, date: session.date, sport: session.sport,
+        expected_date: session.date,
+        expected_duration_minutes: session.prescribed_duration_minutes,
+        expected_intensity_zone: session.prescribed_intensity_zone || '',
+        new_duration_minutes: change.prescribed_duration_minutes,
+        new_intensity_zone: change.prescribed_intensity_zone || session.prescribed_intensity_zone || '',
+        rationale: change.rationale_text,
+        provenance: ['recorded_workouts', 'recorded_daily_metrics', 'athlete_plan'],
+        confidence: evidence.confidence,
+      };
+    });
+    const approvalAvailable = writesEnabled && signingKey.length >= 32;
+    const proposed = await Promise.all(proposedUnsigned.map(async proposal => ({
+      ...proposal,
+      ...(approvalAvailable ? await signPlanProposal(signingKey, user.id, athlete_id, proposal) : {}),
+    })));
+    return Response.json({ success: true, mode: 'preview', requires_athlete_approval: true, approval_available: approvalAvailable, evidence,
+      proposed, rejected: validation.rejected,
+      summary: typeof llmResult?.summary === 'string' ? llmResult.summary : '',
+      evidence_limits: ['Approval is disabled until a server signing key and hosted write/readback verification are configured.', 'Recovery records may be missing or sparse.',
+        'Modelled TSB is not a direct measure of fatigue.',
+        'No schedule changes occur unless the athlete explicitly approves.'] });
+  } catch (error) {
+    return Response.json({ error: 'Request could not be completed' }, { status: 500 });
+  }
+}

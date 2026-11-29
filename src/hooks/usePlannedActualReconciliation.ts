@@ -1,11 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useServices } from '@/services/providers/ServiceContext';
-import { useSubscription } from '@/hooks/useSubscription';
 import moment from 'moment';
 
 export function usePlannedActualReconciliation(athleteId, activePlanId, onScheduleChanged) {
   const { functionGateway } = useServices();
-  const { isPro } = useSubscription();
   const [matches, setMatches] = useState([]);
   const [overdue, setOverdue] = useState([]);
   const [todaySessions, setTodaySessions] = useState([]);
@@ -50,11 +48,11 @@ export function usePlannedActualReconciliation(athleteId, activePlanId, onSchedu
       if (workoutId) setLinkedWorkoutId(workoutId);
       void onScheduleChanged?.(athleteId);
       await load();
-      if (isPro && ['partial', 'excess', 'skipped'].includes(data.status)) {
-        void functionGateway.invoke('autoReplanOnDeviation', { session_id: sessionId }).then(
-          result => setLastAdjustment(result?.data?.summary || 'Review your plan for any saved adjustments.'),
-          () => setLastAdjustment('The coach adjustment could not be confirmed. Review your saved plan.'),
-        );
+      // A recorded deviation is not permission to alter the athlete's next
+      // training sessions. Make the next action explicit instead of invoking
+      // the retired auto-write backend.
+      if (['partial', 'excess', 'skipped'].includes(data.status)) {
+        setLastAdjustment('Session status recorded. Future workouts were not automatically changed. Review any coaching suggestions in Training Plan.');
       }
     } catch (err) {
       setError(err?.response?.data?.error || 'Could not confirm the update. Refresh and retry the same selection.');

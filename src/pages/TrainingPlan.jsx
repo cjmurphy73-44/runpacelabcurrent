@@ -12,6 +12,7 @@ import TrainingPlanGenerator from "@/components/trainingplan/TrainingPlanGenerat
 import TrainingPlanTimeline from "@/components/trainingplan/TrainingPlanTimeline";
 import TrainingPlanWeeklyBreakdown from "@/components/trainingplan/TrainingPlanWeeklyBreakdown";
 import TrainingPlanExtras from "@/components/trainingplan/TrainingPlanExtras";
+import AthletePlanAdjustmentReview from "@/components/trainingplan/AthletePlanAdjustmentReview";
 import { planCommitBlockReason } from "@/lib/planCommitGate";
 
 export default function TrainingPlan() {
@@ -176,8 +177,12 @@ export default function TrainingPlan() {
         >
           Current coaching status
         </h2>
-        <CoachHoldCard injury={injury} swappedLabel="While the hold is on, running sessions become rest, easy cross-training or easy strength." />
+        <CoachHoldCard injury={injury} swappedLabel="A running hold is not clearance to substitute cycling, swimming or strength training. Confirm restrictions with your coach or clinician." />
       </section>
+
+      {!isDraft && (
+        <AthletePlanAdjustmentReview athleteId={athlete.id} disabled={Boolean(commitBlockReason)} onApplied={load} />
+      )}
 
       <section aria-labelledby="plan-context" className="space-y-3">
         <div className="space-y-1">
