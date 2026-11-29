@@ -34,7 +34,7 @@ export function privateJournalObservations(rows: unknown, today: string) {
     if (Number.isInteger(row.symptom_severity) && row.symptom_severity>=0 && row.symptom_severity<=4) severity.push(row.symptom_severity);
     if (Number.isInteger(row.energy) && row.energy>=1 && row.energy<=5) energy.push(row.energy);
     if (Array.isArray(row.symptoms)) for (const s of new Set(row.symptoms)) {
-      if(PERMITTED.has(s)) counts[s]=(counts[s]||0)+1;
+      if(typeof s === 'string' && PERMITTED.has(s)) counts[s]=(counts[s]||0)+1;
     }
   }
   // Record counts, not a guessed cycle length: missing diary days are unknown.
