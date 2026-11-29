@@ -244,7 +244,10 @@ export default function Home() {
               Recovery <ArrowRight className="h-4 w-4 text-primary" aria-hidden="true" />
             </Link>
           } />
-          <WidgetBoundary name="Today's session"><TodaySessionCard athlete={athlete} schedule={schedule} /></WidgetBoundary>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <WidgetBoundary name="Today's session"><TodaySessionCard athlete={athlete} schedule={schedule} /></WidgetBoundary>
+            <WidgetBoundary name="Readiness estimate"><ReadinessScoreCard /></WidgetBoundary>
+          </div>
           <WidgetBoundary name="Wearable sync"><WearableSyncBar onSynced={() => refreshDashboard(athlete.id)} /></WidgetBoundary>
         </section>
 
@@ -325,8 +328,7 @@ export default function Home() {
           <WidgetBoundary name="Physiology strip"><PhysiologyStrip athlete={athlete} /></WidgetBoundary>
           <WidgetBoundary name="Calibration meter"><CalibrationMeter athlete={athlete} athleteId={athlete.id} /></WidgetBoundary>
           <WidgetBoundary name="AI synthesis"><AISynthesisCard athleteId={athlete.id} /></WidgetBoundary>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            <WidgetBoundary name="Readiness score"><ReadinessScoreCard /></WidgetBoundary>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <WidgetBoundary name="Sleep & energy"><SleepEnergyCard /></WidgetBoundary>
             <WidgetBoundary name="Autonomic stress"><AutonomicStressCard /></WidgetBoundary>
           </div>
