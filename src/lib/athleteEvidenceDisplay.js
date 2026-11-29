@@ -26,6 +26,13 @@ export function interpretAthleteEvidence(payload) {
       !Number.isInteger(w.days) || w.days < 0 || w.days > 7 ||
       !finite(w.distance) || w.distance < 0)) return {state:"unavailable",reason:"invalid_history_values"};
   if (new Set(weeks.map(w => w.age)).size !== 8) return {state:"unavailable",reason:"duplicate_week_bucket"};
+  const history = payload.history;
+  const sports = history?.state === 'available' && history.recorded_sports && typeof history.recorded_sports === 'object'
+    ? Object.entries(history.recorded_sports).filter(([sport, values]) =>
+        /^[a-z_]{1,48}$/.test(sport) && Number.isInteger(values?.sessions) && values.sessions >= 0 &&
+        finite(values?.minutes) && values.minutes >= 0)
+      .map(([sport, values]) => ({sport, sessions:values.sessions, minutes:values.minutes}))
+      .sort((a,b)=>b.minutes-a.minutes || a.sport.localeCompare(b.sport)).slice(0,12) : [];
   const codes = Array.isArray(gate.warning_codes) ?
     gate.warning_codes.filter(x => typeof x === "string") : [];
   const volume = gate.running_volume === "descriptive_recorded_minutes" &&
@@ -40,6 +47,8 @@ export function interpretAthleteEvidence(payload) {
   return {
     state:"available",
     weeks:weeks.sort((a,b)=>b.age-a.age),
+    sports,
+    sportWindowDays:28,
     maxMinutes:Math.max(1,...weeks.map(w=>w.minutes)),
     volumeChange:volume,
     sourceQuality: conflict ? "conflict" : unknownSource ? "incomplete" : "metadata_only",
