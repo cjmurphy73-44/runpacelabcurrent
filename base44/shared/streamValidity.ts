@@ -21,6 +21,11 @@ export function isUsableTelemetry(stream, durationSeconds) {
   const span = Number(stream[stream.length - 1].time) - Number(stream[0].time);
   if (span < 60 || span / (stream.length - 1) > 5) return false;
   const duration = Number(durationSeconds) || 0;
+  // The inline WorkoutSession cache is capped at 3,600 points. A recording
+  // ending at that boundary, but several seconds before the activity ends,
+  // is not a complete stream. This mirrors src/lib/streamValidity.js.
+  // A genuine 60-minute session with a near-identical span remains eligible.
+  if (stream.length === MAX_STREAM_SAMPLES && duration - span > 5) return false;
   if (duration > 0 && (span < duration * 0.6 || span > duration * 1.5 + 300)) return false;
   // Count recorded samples once when either channel is measured. A device may
   // switch between HR and power mid-session; requiring 50% in one channel
