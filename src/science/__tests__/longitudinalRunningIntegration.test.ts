@@ -78,7 +78,7 @@ describe('owner-only longitudinal athlete state HTTP',()=>{
     const res=await handleAthleteUnderstanding(base44,request());
     expect(res.status).toBe(200);
     const obj=await res.json();
-    expect(obj.schema_version).toBe(4);
+    expect(obj.schema_version).toBe(5);
     expect(obj.longitudinal_running.fitness_change).toBe('not_established');
     expect(JSON.stringify(obj)).not.toContain('PRIVATE-DIAGNOSIS');
     expect(entities.CoachMessage.filter).toHaveBeenCalled();
