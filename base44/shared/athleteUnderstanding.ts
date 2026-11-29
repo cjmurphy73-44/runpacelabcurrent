@@ -3,6 +3,7 @@ import { evidenceAwareAthleteContext } from './athleteEvidence.ts';
 import { summarizeCalendarResponse } from './calendarAdaptation.ts';
 import { compareMatchedEffort } from './efficiencyComparisons.ts';
 import { runningFitnessEvidence } from './runningFitnessEvidence.ts';
+import { auditWorkoutProvenance } from './workoutProvenanceAudit.ts';
 import { longitudinalRunningResponse, classifyCoachingInterruption } from './longitudinalRunning.ts';
 
 // Owner-only read API. Never retrieve the menstrual journal or include its
@@ -15,7 +16,8 @@ const HEALTH_FIELDS = ['date', 'hrv', 'resting_hr', 'sleep_duration_hours'];
 const WORKOUT_FIELDS = [
   'id', 'athlete_id', 'date', 'sport', 'duration_seconds', 'duration_minutes',
   'distance_km', 'avg_hr', 'avg_power', 'session_trimp', 'session_tss',
-  'load_source', 'load_coverage_pct',
+  'load_source', 'load_coverage_pct', 'source_provider', 'provider_activity_id',
+  'original_recording_sha256', 'source_format',
 ];
 
 function reply(payload: unknown, status = 200) {
@@ -50,18 +52,22 @@ export function buildCombinedAthleteUnderstanding(
   const calendar = summarizeCalendarResponse(workouts, referenceDate);
   const running = compareMatchedEffort(workouts, referenceDate, 'running');
   const cycling = compareMatchedEffort(workouts, referenceDate, 'cycling');
+  const provenance = auditWorkoutProvenance(workouts);
   return {
     state: 'observational_only',
-    schema_version: 3,
+    schema_version: 4,
     reference_date: referenceDate,
     time_basis: 'UTC_calendar_day',
     history: evidence,
     calendar_load_response: calendar,
     matched_efforts: { running, cycling },
     running_fitness_evidence: runningFitnessEvidence(workouts, referenceDate),
+    workout_provenance: provenance,
     longitudinal_running: longitudinalRunningResponse(workouts, referenceDate,
       classifyCoachingInterruption(coaching, referenceDate),
-      { historyComplete: true, coachSourceComplete: Array.isArray(coaching) }),
+      { historyComplete: provenance.state === 'source_metadata_audit_only' &&
+          provenance.trustworthy_longitudinal_uniqueness,
+        coachSourceComplete: Array.isArray(coaching) }),
     privacy: { journal_included: false, coach_access_to_journal: false },
     limits: [
       'This report is read-only and cannot diagnose health, injury, fertility or overtraining.',
