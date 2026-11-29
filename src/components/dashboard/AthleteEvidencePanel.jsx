@@ -64,6 +64,16 @@ export default function AthleteEvidencePanel({ athlete }) {
               ))}
             </div>
             <p className="text-xs text-muted-foreground">Each bar shows saved running minutes in a seven-day bucket. Week 0 includes today. A zero does not prove rest.</p>
+            {data.sports.length > 0 && <section aria-label="Recorded multi-sport coverage" className="space-y-2 border-t pt-3">
+              <h3 className="text-sm font-semibold">Recorded sport coverage · past 28 days</h3>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {data.sports.map(sport=><div key={sport.sport} className="rounded-md border px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                  <span className="capitalize">{sport.sport.replace(/_/g," ")}</span>
+                  <span className="tabular-nums text-muted-foreground">{formatMinutes(sport.minutes)} · {sport.sessions} sessions</span>
+                </div>)}
+              </div>
+              <p className="text-xs text-muted-foreground">Saved sessions only; not proof of complete provider history or training balance.</p>
+            </section>}
             {data.volumeChange!==null ? (
               <p className="text-sm">Recorded running volume: <strong>{data.volumeChange>0?"+":""}{data.volumeChange.toFixed(1)}%</strong> across the two observed four-week periods. This does not establish fitness change.</p>
             ) : <p className="text-sm text-muted-foreground">Not enough trustworthy history for a four-week comparison. No fitness trend inferred.</p>}
