@@ -5,11 +5,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import ZoneBadge from "@/components/ui/ZoneBadge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { useFitness } from "@/context/FitnessContext";
-import { CalendarDays, Moon, AlertTriangle } from "lucide-react";
+import { CalendarDays, Moon, Info } from "lucide-react";
 import moment from "moment";
 import { useCoachInjurySignal } from "@/hooks/useCoachInjurySignal";
 import CoachHoldCard from "@/components/dashboard/CoachHoldCard";
 import TodayFocusLine from "@/components/dashboard/TodayFocusLine";
+import { observeTodayHrv } from "@/lib/todayRecoveryEvidence";
 
 const SESSION_STATUS = {
   completed: "Completed",
@@ -18,13 +19,6 @@ const SESSION_STATUS = {
   skipped: "Skipped",
 };
 
-function detectAnomaly(biometricTelemetry) {
-  const sorted = [...(biometricTelemetry || [])].sort((a, b) => b.date.localeCompare(a.date));
-  const hrvValues = sorted.map((r) => r.hrv_ms).filter((v) => typeof v === "number");
-  if (hrvValues.length < 4) return false;
-  const baseline = hrvValues.slice(1).reduce((a, b) => a + b, 0) / hrvValues.slice(1).length;
-  return hrvValues[0] < baseline * 0.85;
-}
 
 export default function TodaySessionCard({ athlete, schedule }) {
   const { biometricTelemetry } = useFitness() || {};
@@ -36,14 +30,18 @@ export default function TodaySessionCard({ athlete, schedule }) {
   const workoutId = session && schedule?.workoutBySession[session.id];
   const status = SESSION_STATUS[session?.status];
 
-  const anomaly = detectAnomaly(biometricTelemetry);
-  const isRunning = session?.sport?.toLowerCase() === "running";
+  const recoveryObservation = observeTodayHrv(biometricTelemetry, today);
+  // A running restriction covers the common running variants, not cycling/swimming.
+  const isRunning = ["running", "trail_running", "treadmill_running", "trail running", "treadmill running"].includes(
+    String(session?.sport ?? "").trim().toLowerCase()
+  );
   // Pace zones in the plan are running-derived, so only apply them to running sessions.
   const paceZone = isRunning ? plan?.pace_zones?.find((z) => z.zone === session?.prescribed_intensity_zone) : null;
-  const hrvAdvice = plan?.hrv_framework?.find((f) => /hrv|suppress|low/i.test(f.condition || ""));
   // A coach hold pauses running: the run day is replaced by the hold card, which shows
   // why it is on, lets the athlete read the coach's own words and clear it in one tap.
-  const runOnHold = injury.level === "hold" && isRunning && !status;
+  // Unknown coach status is not clearance to display an executable run target.
+  const runOnHold = isRunning && !status &&
+    (injury.level === "hold" || injury.loading || injury.unavailable);
 
   return (
     <Card className="h-full border-border shadow-sm">
@@ -56,8 +54,8 @@ export default function TodaySessionCard({ athlete, schedule }) {
           hideWhenNone
           swappedLabel={
             runOnHold
-              ? `Today's ${session?.prescribed_duration_minutes ?? ""} min ${session?.prescribed_intensity_zone || ""} run is swapped to rest or very easy cross-training.`
-              : "No running today. Keep it to rest or very easy cross-training until you're cleared."
+              ? (injury.level === "hold" ? "Today's planned run is paused. Follow your individual clinical or coaching restrictions; cross-training is not automatically cleared." : "Running restrictions could not be verified. Review your coaching status before following this session.")
+              : "A running hold is recorded. Check current restrictions with your coach or clinician before resuming or substituting training."
           }
         />
 
@@ -104,7 +102,7 @@ export default function TodaySessionCard({ athlete, schedule }) {
             </div>
             {session.rationale_text && <p className="text-sm text-muted-foreground">{session.rationale_text}</p>}
             {workoutId && <Link to={`/workouts/${workoutId}`} className="inline-flex min-h-11 items-center text-sm font-medium hover:underline">Review completed workout</Link>}
-            {!status && !injury.loading && !injury.unavailable && injury.level === "none" && !anomaly && (
+            {!status && !injury.loading && !injury.unavailable && injury.level === "none" && (
               <TodayFocusLine athlete={athlete} today={today} />
             )}
           </div>
@@ -113,17 +111,20 @@ export default function TodaySessionCard({ athlete, schedule }) {
             <Moon className="w-8 h-8 text-primary" />
             <div>
               <p className="font-heading font-bold text-lg">Rest Day</p>
-              <p className="text-sm text-muted-foreground">No session scheduled, focus on recovery.</p>
+              <p className="text-sm text-muted-foreground">No session is scheduled for today. This does not establish a recovery need or training clearance.</p>
             </div>
           </div>
         ) : null}
 
-        {anomaly && (
-          <Alert variant="destructive">
-            <AlertTriangle className="w-4 h-4" />
-            <AlertTitle>Recovery Alert</AlertTitle>
+        {recoveryObservation.state === "descriptive_only" && (
+          <Alert>
+            <Info className="w-4 h-4" aria-hidden="true" />
+            <AlertTitle>Recorded recovery observation</AlertTitle>
             <AlertDescription>
-              {hrvAdvice?.action || "Your HRV is notably below baseline, consider easing today's intensity or swapping to recovery."}
+              HRV {recoveryObservation.hrvMs} ms on {recoveryObservation.observedOn} ({recoveryObservation.source}),
+              { " " }{recoveryObservation.percentVsRecordedBaseline >= 0 ? "+" : ""}{recoveryObservation.percentVsRecordedBaseline}%
+              versus {recoveryObservation.baselineDays} earlier same-source recorded days.
+              { " " }{recoveryObservation.message}
             </AlertDescription>
           </Alert>
         )}
