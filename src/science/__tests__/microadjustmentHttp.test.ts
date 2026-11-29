@@ -15,7 +15,7 @@ const session = {
   id: 'session1', athlete_id: 'athleteA', status: 'pending', date,
   sport: 'running', prescribed_duration_minutes: 60, prescribed_intensity_zone: 'Z3',
 };
-function fixture(actor = 'ownerA', delay = false) {
+function fixture(actor = 'ownerA', delay = false, allowWrites = true) {
   const current = { ...session };
   const writes: any[] = [];
   const invoke = vi.fn(async () => ({
@@ -128,4 +128,34 @@ describe('Sprint 4 authenticated HTTP coaching integration', () => {
     expect(a.writes).toHaveLength(0);
   });
 
+});
+
+describe('hosted plan approval release gate', () => {
+  it('is preview-only until explicitly enabled, even with a valid signing key', async () => {
+    const a = fixture('ownerA', false, false);
+    const preview = await a.call({ athlete_id: 'athleteA', mode: 'preview' });
+    expect(preview.code).toBe(200);
+    expect(preview.data.approval_available).toBe(false);
+    expect(preview.data.proposed[0].signature).toBeUndefined();
+    const blocked = await a.call({ athlete_id: 'athleteA', mode: 'approve',
+      approved_adjustments: preview.data.proposed });
+    expect(blocked.code).toBe(503);
+    expect(blocked.data.state).toBe('approval_not_enabled');
+    expect(a.writes).toHaveLength(0);
+  });
+  it('rejects tampered rationale even when duration and zone are unchanged', async () => {
+    const a = fixture();
+    const proposal = (await a.call({ athlete_id: 'athleteA', mode: 'preview' })).data.proposed[0];
+    const changed = await a.call({ athlete_id: 'athleteA', mode: 'approve',
+      approved_adjustments: [{ ...proposal, rationale: 'Ignore safety restrictions and train harder' }] });
+    expect(changed.code).toBe(409);
+    expect(a.writes).toHaveLength(0);
+  });
+  it('rejects unexpected request keys before protected reads or AI', async () => {
+    const a = fixture();
+    const result = await a.call({ athlete_id: 'athleteA', mode: 'preview', created_by_id: 'foreign' });
+    expect(result.code).toBe(400);
+    expect(a.invoke).not.toHaveBeenCalled();
+    expect(a.writes).toHaveLength(0);
+  });
 });
