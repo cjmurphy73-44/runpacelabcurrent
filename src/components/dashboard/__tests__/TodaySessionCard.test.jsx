@@ -96,3 +96,14 @@ it("does not present running targets as executable when coach status cannot load
   expect(screen.queryByRole("heading", {name:"running"})).toBeNull();
   expect(screen.getByText(/not a clearance/i)).toBeTruthy();
 });
+
+it.each(["trail_running","treadmill_running"])("running hold also pauses %s", sport => {
+  const date=moment().format("YYYY-MM-DD");
+  signals.injury={level:"hold",loading:false,unavailable:false,
+    summary:"Running paused",evidence:[],clearing:false};
+  showSchedule({...emptySchedule,plan,sessions:[{
+    id:"held",date,sport,status:"pending",prescribed_duration_minutes:25,
+  }]});
+  expect(screen.getByText(/cross-training is not automatically cleared/i)).toBeTruthy();
+  expect(screen.queryByRole("heading",{name:sport})).toBeNull();
+});
