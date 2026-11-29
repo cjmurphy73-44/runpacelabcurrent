@@ -24,6 +24,7 @@ import { calculateVDOT, getTrainingPaces, getEquivalentTimes, danielsThresholdMs
 import { deriveRunningThresholdPace } from '../../shared/thresholdPace.ts';
 import { getOwnedAthlete } from '../../shared/ownership.ts';
 import { countRecoverySignals } from '../../shared/readinessEvidence.ts';
+import { selectRecoveryEvidence } from '../../shared/readinessFreshness.ts';
 
 const RACE_DISTANCES_M = {
   fiveKm: 5000,
@@ -46,8 +47,13 @@ export default async function(req: Request): Promise<Response> {
       .filter({ athlete_id: athlete.id }, '-date', 14)
       .catch(() => []);
 
-    const today = metrics[0] || null;
-    const readiness = computeReadiness(today, metrics);
+    const recoveryEvidence = selectRecoveryEvidence(metrics, new Date().toISOString().slice(0,10));
+    const readiness = {
+      ...computeReadiness(recoveryEvidence.latest, recoveryEvidence.history),
+      observed_on: recoveryEvidence.observed_on,
+      data_age_days: recoveryEvidence.age_days,
+      freshness: recoveryEvidence.state,
+    };
 
     // Pull recent workout sessions (42 days) for VDOT + threshold pace.
     const sessions = await base44.asServiceRole.entities.WorkoutSession
@@ -137,10 +143,10 @@ function computeReadiness(today, history) {
   const signalCount = recoverySignalCount + Number(typeof signals.tsb === 'number' && Number.isFinite(signals.tsb));
 
   let status = 'Moderate';
-  if (score >= 85) status = 'Optimal';
-  else if (score >= 70) status = 'Good';
-  else if (score >= 50) status = 'Moderate';
-  else status = 'High Fatigue';
+  if (score >= 85) status = 'Higher modelled readiness';
+  else if (score >= 70) status = 'Above-midrange modelled readiness';
+  else if (score >= 50) status = 'Midrange modelled readiness';
+  else status = 'Lower modelled readiness';
 
   return { score, status, baseline, signal_count: signalCount, has_baseline: hasBaseline };
 }
