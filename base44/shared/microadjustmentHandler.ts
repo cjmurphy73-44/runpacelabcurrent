@@ -6,12 +6,18 @@ import { validateAthleteApproval } from './athletePlanApproval.ts';
 import { buildCoachingEvidence } from './coachingEvidence.ts';
 import { signPlanProposal, verifyPlanProposal } from './planProposalSignature.ts';
 
-export async function handleMicroadjustment(base44: any, req: Request, config: { signingKey?: string } = {}) {
+export async function handleMicroadjustment(base44: any, req: Request, config: { signingKey?: string; allowWrites?: boolean } = {}) {
   try {
+    if (req.method !== 'POST') return Response.json({ error: 'Method not allowed' }, { status: 405 });
     const user = await base44.auth.me().catch(() => null);
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const { athlete_id, mode = 'preview', approved_adjustments } = (await req.json().catch(() => null)) ?? {};
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).some(key => !['athlete_id','mode','approved_adjustments'].includes(key))) {
+      return Response.json({ error: 'Invalid request' }, { status: 400 });
+    }
+    const { athlete_id, mode = 'preview', approved_adjustments } = body;
     if (mode !== 'preview' && mode !== 'approve') return Response.json({ error: 'Invalid mode' }, { status: 400 });
     if (!isRecordId(athlete_id)) return Response.json({ error: 'athlete_id is required' }, { status: 400 });
 
@@ -19,6 +25,11 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     if (!athlete || athlete.created_by_id !== user.id) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
 
     const signingKey = config.signingKey ?? (globalThis as any).Deno?.env?.get?.('PLAN_APPROVAL_SIGNING_KEY') ?? '';
+    // Backend approval remains off until real hosted ownership, concurrency,
+    // mutation and readback acceptance has been independently completed.
+    // A signing key alone must never activate production plan writes.
+    const writesEnabled = config.allowWrites ??
+      ((globalThis as any).Deno?.env?.get?.('PLAN_APPROVED_MUTATIONS_ENABLED') === 'true');
     const gate = await assertPaidPlan(base44, user);
     if (!gate.ok) return Response.json({ error: 'Micro-adjustments require a Pro plan.', plan: gate.plan }, { status: 402 });
 
@@ -39,6 +50,10 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     // Approval is a separate, explicit athlete action. The client must show the
     // proposal before calling this path. Neither AI output nor a coach can approve.
     if (mode === 'approve') {
+      if (!writesEnabled) return Response.json({
+        error: 'Plan approvals are not enabled. Preview is read-only.',
+        state: 'approval_not_enabled',
+      }, { status: 503 });
       if (!signingKey || signingKey.length < 32) return Response.json({ error: 'Approval not configured' }, { status: 503 });
       if (!Array.isArray(approved_adjustments) || !(await Promise.all(approved_adjustments.map(
         a => verifyPlanProposal(signingKey, user.id, athlete_id, a)))).every(Boolean)) {
@@ -136,7 +151,7 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
         confidence: evidence.confidence,
       };
     });
-    const approvalAvailable = signingKey.length >= 32;
+    const approvalAvailable = writesEnabled && signingKey.length >= 32;
     const proposed = await Promise.all(proposedUnsigned.map(async proposal => ({
       ...proposal,
       ...(approvalAvailable ? await signPlanProposal(signingKey, user.id, athlete_id, proposal) : {}),
@@ -144,7 +159,7 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     return Response.json({ success: true, mode: 'preview', requires_athlete_approval: true, approval_available: approvalAvailable, evidence,
       proposed, rejected: validation.rejected,
       summary: typeof llmResult?.summary === 'string' ? llmResult.summary : '',
-      evidence_limits: ['Approval requires a configured server signing key and hosted verification.', 'Recovery records may be missing or sparse.',
+      evidence_limits: ['Approval is disabled until a server signing key and hosted write/readback verification are configured.', 'Recovery records may be missing or sparse.',
         'Modelled TSB is not a direct measure of fatigue.',
         'No schedule changes occur unless the athlete explicitly approves.'] });
   } catch (error) {
