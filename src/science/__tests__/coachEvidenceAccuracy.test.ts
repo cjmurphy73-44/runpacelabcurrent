@@ -42,7 +42,8 @@ describe('Dashboard coach observations: evidence and injury-safe language',()=>{
    ];
    const text=computeCoachBriefing([],metrics,{now}).find(x=>x.title==='Modelled training load')?.text;
    expect(text).toContain('40.0');
-   expect(text).not.toContain('changed by');
+   expect(text).toContain('changed by 7.0 points');
+   expect(text).not.toContain('changed by -20.0');
  });
  it('does not show stale CTL or diagnose racing readiness from TSB',()=>{
    const output=computeCoachBriefing([], [metric('2026-11-18',34,30)], {now});
