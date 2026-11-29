@@ -28,6 +28,7 @@ function fixture(options: {
       },
       WorkoutSession: { filter: workoutFilter },
       DailyMetrics: { filter: recoveryFilter },
+      CoachMessage: { filter: vi.fn(async () => []) },
       AthleteHealthConsent: { filter: other },
       AthleteHealthJournal: { filter: other },
     } },
