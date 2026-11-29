@@ -63,7 +63,7 @@ describe('Dashboard coach observations: evidence and injury-safe language',()=>{
    expect(output).toHaveLength(0);
  });
  it('never draws training prescription from non-missing recovery signals',()=>{
-   const metrics=Array.from({length:14},(_,i)=>{
+   const metrics:any[]=Array.from({length:14},(_,i)=>{
       const d=new Date(Date.UTC(2026,10,29-i)).toISOString().slice(0,10);
       return metric(d,40, -25,{hrv:i<7?40:60,resting_hr:i<7?70:60,calculated_atl:70});
    });
