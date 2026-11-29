@@ -13,19 +13,19 @@ const TONE = {
 };
 
 export default function CoachMessageFeed({ messages = [] }) {
-  const { workoutSessions, dailyMetrics } = useFitness();
-  const briefing = useMemo(() => computeCoachBriefing(workoutSessions, dailyMetrics), [workoutSessions, dailyMetrics]);
+  const { workoutSessions, dailyMetrics, visibleRange } = useFitness();
+  const briefing = useMemo(() => computeCoachBriefing(workoutSessions, dailyMetrics, { historyLimit: visibleRange }), [workoutSessions, dailyMetrics, visibleRange]);
 
   return (
     <Card className="self-start">
       <CardHeader>
         <CardTitle className="text-sm font-heading flex items-center gap-2">
-          <Sparkles className="w-4 h-4" /> Coach updates
+          <Sparkles className="w-4 h-4" /> Recorded training observations
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         {briefing.length === 0 && messages.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No analysis yet, coach updates appear once you log workouts and metrics.</p>
+          <p className="text-sm text-muted-foreground">No verified observations yet. Recording availability and coaching restrictions have not been established.</p>
         ) : (
           <>
             <div className="space-y-3">
@@ -46,7 +46,7 @@ export default function CoachMessageFeed({ messages = [] }) {
 
             {messages.length > 0 && (
               <div className="max-h-80 overflow-y-auto pr-1 -mr-1 space-y-3 pt-1">
-                <span className="sticky top-0 block bg-card text-xs font-medium uppercase tracking-wide text-muted-foreground">AI notes</span>
+                <span className="sticky top-0 block bg-card text-xs font-medium uppercase tracking-wide text-muted-foreground">Historical AI notes (unverified)</span>\n                <p className="text-xs text-muted-foreground">Older notes may not reflect current injuries, data coverage or coaching restrictions. They are not medical advice or training clearance.</p>
                 {messages.map((m) => (
                   <div key={m.id} className="border-b border-border last:border-0 pb-3 last:pb-0">
                     <Badge variant="outline" className="capitalize mb-1">{m.message_type.replace(/_/g, " ")}</Badge>
