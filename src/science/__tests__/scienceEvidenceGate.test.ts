@@ -1,3 +1,4 @@
+// Mainline integration acceptance: science remains observational and read-only.
 import { describe, it, expect } from 'vitest';
 import { scienceEvidenceGate } from '../../../base44/shared/scienceEvidenceGate';
 import { buildCombinedAthleteUnderstanding } from '../../../base44/shared/athleteUnderstanding';
