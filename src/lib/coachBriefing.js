@@ -35,7 +35,7 @@ export function computeCoachBriefing(workoutSessions, dailyMetrics, options = {}
   const daily = Array.isArray(dailyMetrics) ? dailyMetrics : [];
   const limit = options.historyLimit ?? Infinity;
   const truncated = Number.isFinite(limit) && limit > 0 && all.length >= limit;
-  const sessions = all.filter(s => s && age(s.date) >= 0 && minutes(s) !== null)
+  const sessions = all.filter(s => s && Number.isFinite(age(s.date)) && age(s.date) >= 0 && minutes(s) !== null)
     .sort((a, b) => day(b.date) - day(a.date));
   const output = [];
   const last = sessions[0];
