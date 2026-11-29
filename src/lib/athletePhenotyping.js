@@ -1,86 +1,40 @@
-function average(values) {
-  if (!values || values.length === 0) return null;
-  return values.reduce((a, b) => a + b, 0) / values.length;
-}
-
-function percentileRank(sortedPoolValues, value) {
-  if (!sortedPoolValues || sortedPoolValues.length === 0) return 50;
-  const sorted = [...sortedPoolValues].sort((a, b) => a - b);
-  const countBelowOrEqual = sorted.filter((v) => v <= value).length;
-  return (countBelowOrEqual / sorted.length) * 100;
-}
-
-export function computePhenotypeInsights(dailyMetrics, biometricTelemetry) {
-  const dm = [...dailyMetrics].sort((a, b) => a.date.localeCompare(b.date));
-  if (dm.length === 0) return [];
-
-  const hrvByDate = {};
-  biometricTelemetry.forEach((b) => { if (typeof b.hrv_ms === "number") hrvByDate[b.date] = b.hrv_ms; });
-
-  const last60 = dm.slice(-60);
-  const hrvBaselineValues = last60.map((d) => hrvByDate[d.date]).filter((v) => typeof v === "number");
-  const hrvBaselineMean = average(hrvBaselineValues);
-  const rhrBaselineValues = last60.map((d) => d.resting_hr).filter((v) => typeof v === "number");
-  const rhrBaselineMean = average(rhrBaselineValues);
-
-  const recent7 = dm.slice(-7);
-  const prior7 = dm.slice(-14, -7);
-  const recentHrvAvg = average(recent7.map((d) => hrvByDate[d.date]).filter((v) => typeof v === "number"));
-  const recentRhrAvg = average(recent7.map((d) => d.resting_hr).filter((v) => typeof v === "number"));
-  const recentAtlAvg = average(recent7.map((d) => d.calculated_atl).filter((v) => typeof v === "number"));
-  const priorAtlAvg = average(prior7.map((d) => d.calculated_atl).filter((v) => typeof v === "number"));
-
-  const latest = dm[dm.length - 1];
-  const insights = [];
-
-  if (latest.calculated_tsb < -15 && recentHrvAvg !== null && hrvBaselineMean !== null && recentHrvAvg >= hrvBaselineMean * 0.95) {
-    const pct = percentileRank(hrvBaselineValues, recentHrvAvg);
-    insights.push({
-      type: "discordance",
-      severity: "positive",
-      title: "Autonomic vs. Mechanical Discordance",
-      narrative: `TSB is deeply negative at ${latest.calculated_tsb.toFixed(1)}, yet your 7-day HRV average of ${recentHrvAvg.toFixed(1)}ms sits at the ${pct.toFixed(0)}th percentile of your rolling 60-day baseline (${hrvBaselineMean.toFixed(1)}ms). Your autonomic nervous system isn't registering the mechanical load as stress, this points to an athlete who absorbs high volume exceptionally well. Standard "rest now" advice is likely premature here; continued loading is probably well-tolerated as long as resting HR and sleep stay stable.`,
-    });
-  }
-
-  if (
-    recentAtlAvg !== null && priorAtlAvg !== null && recentAtlAvg < priorAtlAvg &&
-    recentHrvAvg !== null && hrvBaselineMean !== null && recentHrvAvg < hrvBaselineMean * 0.9 &&
-    recentRhrAvg !== null && rhrBaselineMean !== null && recentRhrAvg > rhrBaselineMean + 3
-  ) {
-    const hrvPct = percentileRank(hrvBaselineValues, recentHrvAvg);
-    insights.push({
-      type: "red_flag",
-      severity: "danger",
-      title: "Sympathetic Fatigue Red Flag",
-      narrative: `ATL has dropped from ${priorAtlAvg.toFixed(1)} to ${recentAtlAvg.toFixed(1)} over the last two weeks, normally a "freshening" signal, but HRV has fallen to the ${hrvPct.toFixed(0)}th percentile of baseline (${recentHrvAvg.toFixed(1)}ms vs. ${hrvBaselineMean.toFixed(1)}ms) while resting HR has climbed to ${recentRhrAvg.toFixed(1)}bpm, ${(recentRhrAvg - rhrBaselineMean).toFixed(1)}bpm above baseline. This divergence between falling training load and rising autonomic stress is a classic marker of functional overreaching. TSB alone (currently ${latest.calculated_tsb.toFixed(1)}) is masking systemic fatigue, prioritize recovery despite "fresh" numbers.`,
-    });
-  }
-
-  const holisticWindow = dm.slice(-14).filter((d) => d.holistic_factors);
-  if (holisticWindow.length > 0) {
-    const highSoreness = holisticWindow.filter((d) => d.holistic_factors.muscle_soreness === "high").length;
-    const medSoreness = holisticWindow.filter((d) => d.holistic_factors.muscle_soreness === "medium").length;
-    const underFueled = holisticWindow.filter((d) => d.holistic_factors.nutrition_status === "under_fueled").length;
-    const travelDays = holisticWindow.filter((d) => d.holistic_factors.travel_jet_lag).length;
-
-    let multiplier = 1 + highSoreness * 0.06 + medSoreness * 0.03 + underFueled * 0.04 + travelDays * 0.08;
-    multiplier = Math.min(multiplier, 1.8);
-
-    if (multiplier > 1.05) {
-      const baseLow = 5;
-      const baseHigh = 25;
-      const compression = (multiplier - 1) * 40;
-      const adjustedLow = baseLow + compression;
-      const adjustedHigh = baseHigh - compression;
-      insights.push({
-        type: "holistic_multiplier",
-        severity: "warning",
-        title: "Holistic Stress Multiplier",
-        narrative: `Over the last 14 days: ${highSoreness} high-soreness day(s), ${medSoreness} medium-soreness day(s), ${underFueled} under-fueled day(s), and ${travelDays} travel/jet-lag day(s) combine into a stress multiplier of ${multiplier.toFixed(2)}x. This compresses your ideal TSB peaking window from +${baseLow} to +${baseHigh} down to +${adjustedLow.toFixed(0)} to +${adjustedHigh.toFixed(0)}, you'll need a fresher (higher) TSB than usual to feel and perform your best right now.`,
-      });
-    }
-  }
-
-  return insights;
+// Conservative, evidence-only observations. No diagnoses, treatment advice,
+// training clearance, arbitrary stress multipliers or population claims.
+const finite = x => typeof x === "number" && Number.isFinite(x);
+const parseDate = v => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+  const ms=Date.parse(v+"T00:00:00Z");
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0,10)===v ? ms:null;
+};
+const DAY=86400000;
+const mean = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : null;
+const readings = (rows,key) => rows.map(r=>r[key]).filter(v=>finite(v)&&v>0);
+export function computePhenotypeInsights(dailyMetrics, biometricTelemetry, options = {}) {
+  const metrics=Array.isArray(dailyMetrics)?dailyMetrics:[];
+  const telemetry=Array.isArray(biometricTelemetry)?biometricTelemetry:[];
+  if (!metrics.length) return [];
+  // Dates are the join key. Array order, count, and missing metrics cannot
+  // substitute for seven measured calendar days or a training baseline.
+  const today=options.now instanceof Date ? options.now : new Date();
+  if(!Number.isFinite(today.getTime())) return [];
+  const todayMs=Date.UTC(today.getFullYear(),today.getMonth(),today.getDate());
+  const age=v=>{const t=parseDate(v);return t===null?Infinity:Math.round((todayMs-t)/DAY);};
+  const byDate=new Map(telemetry.filter(r=>r&&parseDate(r.date)!==null).map(r=>[r.date,r]));
+  const ordered=metrics.filter(r=>r&&age(r.date)>=0&&age(r.date)<14)
+    .sort((a,b)=>parseDate(b.date)-parseDate(a.date));
+  const recent=ordered.filter(r=>age(r.date)<7),prior=ordered.filter(r=>age(r.date)>=7);
+  const hrvRecent=readings(recent.map(m=>({hrv:finite(m.hrv)&&m.hrv>0?m.hrv:byDate.get(m.date)?.hrv_ms})),"hrv");
+  const hrvPrior=readings(prior.map(m=>({hrv:finite(m.hrv)&&m.hrv>0?m.hrv:byDate.get(m.date)?.hrv_ms})),"hrv");
+  const rhrRecent=readings(recent,"resting_hr"),rhrPrior=readings(prior,"resting_hr");
+  // Need three actual readings in each independent window for both channels.
+  if (hrvRecent.length<3 || hrvPrior.length<3 || rhrRecent.length<3 || rhrPrior.length<3)
+    return [];
+  const hNow=mean(hrvRecent),hPrev=mean(hrvPrior),rNow=mean(rhrRecent),rPrev=mean(rhrPrior);
+  const hrvChange=(hNow/hPrev-1)*100;
+  const rhrChange=rNow-rPrev;
+  if(hrvChange<=-8 && rhrChange>=3)
+    return [{type:"paired_recovery_observation",severity:"warning",
+      title:"Recovery readings changed",
+      narrative:`Among recorded readings, average HRV changed from ${hPrev.toFixed(0)} to ${hNow.toFixed(0)} ms and resting HR from ${rPrev.toFixed(0)} to ${rNow.toFixed(0)} bpm across consecutive seven-day windows. These measurements alone cannot diagnose fatigue, determine its cause, or establish whether training should change. Consider device consistency and your current injury/recovery context.`}];
+  return [];
 }
