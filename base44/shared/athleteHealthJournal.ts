@@ -1,5 +1,6 @@
 import { getOwnedAthlete } from './ownership.ts';
 import { readLimitedJson } from './requestJson.ts';
+import { privateJournalObservations } from './privateJournalObservations.ts';
 
 const PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store' };
 const SYMPTOMS = new Set(['cramps', 'headache', 'fatigue', 'bloating', 'mood_change', 'breast_tenderness', 'sleep_disruption', 'other']);
@@ -72,7 +73,7 @@ export async function handleAthleteHealthJournal(base44: any, req: Request, enab
     return reply({ error: 'Invalid request' }, 400);
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) return reply({ error: 'Invalid request' }, 400);
-  if (!['status', 'enable', 'list', 'export', 'save', 'delete_day', 'erase_all'].includes(input.action)) return reply({ error: 'Unknown action' }, 400);
+  if (!['status', 'enable', 'list', 'export', 'insights', 'save', 'delete_day', 'erase_all'].includes(input.action)) return reply({ error: 'Unknown action' }, 400);
   if (!enabled && !disabledAccess.has(input.action)) {
     return reply({ available: false, error: 'New private-journal collection is disabled.' }, 503);
   }
@@ -170,6 +171,21 @@ export async function handleAthleteHealthJournal(base44: any, req: Request, enab
       }
       // Never misrepresent a truncated sensitive-data export as complete.
       return reply({ error: 'Journal exceeds single-export limit; contact support for a complete export.' }, 409);
+    }
+    if (input.action === 'insights') {
+      // Only available after explicit consent while the journal is enabled.
+      // Never return individual diary notes, coach information or AI prompts.
+      const rows = await entries.filter({ athlete_id: athlete.id }, '-date', MAX_HISTORY_ROWS + 1);
+      if (!Array.isArray(rows) || rows.length > MAX_HISTORY_ROWS ||
+          rows.some((r: any) => r?.athlete_id !== athlete.id)) {
+        throw new Error('Private diary history unavailable');
+      }
+      const summary = privateJournalObservations(rows,
+        new Date().toISOString().slice(0, 10));
+      if (summary.state !== 'self_reported_observations_only') {
+        return reply({ state: 'unavailable', reason: 'private_diary_history_unavailable' }, 503);
+      }
+      return reply({ available: true, ...summary, coach_access: false, ai_access: false });
     }
     if (input.action === 'list') {
       const page = await entries.filter({ athlete_id: athlete.id }, '-date', MAX_HISTORY_ROWS);

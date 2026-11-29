@@ -2,6 +2,7 @@ import { getOwnedAthlete } from './ownership.ts';
 import { evidenceAwareAthleteContext } from './athleteEvidence.ts';
 import { summarizeCalendarResponse } from './calendarAdaptation.ts';
 import { compareMatchedEffort } from './efficiencyComparisons.ts';
+import { runningFitnessEvidence } from './runningFitnessEvidence.ts';
 
 // Owner-only read API. Never retrieve the menstrual journal or include its
 // existence, contents, or consent state in any analysis or AI prompt.
@@ -49,12 +50,13 @@ export function buildCombinedAthleteUnderstanding(
   const cycling = compareMatchedEffort(workouts, referenceDate, 'cycling');
   return {
     state: 'observational_only',
-    schema_version: 1,
+    schema_version: 2,
     reference_date: referenceDate,
     time_basis: 'UTC_calendar_day',
     history: evidence,
     calendar_load_response: calendar,
     matched_efforts: { running, cycling },
+    running_fitness_evidence: runningFitnessEvidence(workouts, referenceDate),
     privacy: { journal_included: false, coach_access_to_journal: false },
     limits: [
       'This report is read-only and cannot diagnose health, injury, fertility or overtraining.',

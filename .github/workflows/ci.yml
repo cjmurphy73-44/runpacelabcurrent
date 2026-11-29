@@ -2,7 +2,7 @@ name: TrainPaceLab CI
 
 on:
   push:
-    branches: [ main, master, dev, 'sprint4/athlete-approved-coaching-20261129', 'fix/dashboard-injury-aware-briefing-20261129' ]
+    branches: [ main, master, dev, 'sprint4/athlete-approved-coaching-20261129', 'fix/dashboard-injury-aware-briefing-20261129', 'science/running-fitness-womens-health-readonly-20261129' ]
   pull_request:
     branches: [ main, master, dev ]
 
