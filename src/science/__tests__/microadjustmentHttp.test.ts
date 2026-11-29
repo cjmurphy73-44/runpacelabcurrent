@@ -52,7 +52,7 @@ function fixture(actor = 'ownerA', delay = false, allowWrites = true) {
     const res = await handleMicroadjustment(base44, new Request('https://example.test/coaching', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }), { signingKey: secret });
+    }), { signingKey: secret, allowWrites });
     return { code: res.status, data: await res.json() };
   };
   return { call, writes, invoke, entities };
