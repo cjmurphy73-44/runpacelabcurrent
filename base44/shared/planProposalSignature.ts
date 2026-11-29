@@ -5,7 +5,7 @@ const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer))
   .map(v => v.toString(16).padStart(2, '0')).join('');
 function payload(userId: string, athleteId: string, proposal: any, expiresAt: number) {
   const keys = ['id', 'expected_date', 'expected_duration_minutes',
-    'expected_intensity_zone', 'new_duration_minutes', 'new_intensity_zone'];
+    'expected_intensity_zone', 'new_duration_minutes', 'new_intensity_zone', 'rationale'];
   return JSON.stringify([userId, athleteId, expiresAt, ...keys.map(k => proposal?.[k] ?? null)]);
 }
 async function mac(key: string, message: string) {
