@@ -3,7 +3,7 @@ import { logManualWorkout } from '../../../base44/shared/manualWorkout';
 import { recomputeCTLATLTSB } from '../../../base44/shared/ctlRecalc';
 import { VALID_WORKOUT_SPORTS } from '../../../base44/shared/workoutSports';
 // @ts-ignore Vite expands the glob at test load time.
-const schemas = import.meta.glob('../../../base44/entities/WorkoutSession.jsonc', { query: '?raw', import: 'default' });
+const schemas = import.meta.glob(['../../../base44/entities/WorkoutSession.jsonc', '../../../base44/entities/TrainingPlanSession.jsonc'], { query: '?raw', import: 'default' });
 // @ts-ignore Vite resolves the raw entity fixture at test load time.
 const dailySchemas = import.meta.glob('../../../base44/entities/DailyMetrics.jsonc', { query: '?raw', import: 'default' });
 
@@ -83,10 +83,10 @@ describe('manual workout release contract', () => {
       'triathlon',
       'other',
     ]);
-    expect(storedSports).toEqual(expect.arrayContaining(VALID_WORKOUT_SPORTS));
-    expect(VALID_WORKOUT_SPORTS.filter(s => s !== 'walking')).toEqual([
-      'running', 'cycling', 'swimming', 'strength', 'triathlon', 'other',
-    ]);
+    expect(VALID_WORKOUT_SPORTS).toEqual(storedSports);
+    const planSchema = await schemas['../../../base44/entities/TrainingPlanSession.jsonc']();
+    if (typeof planSchema !== 'string') throw new Error('TrainingPlanSession schema is unreadable');
+    expect(new Set(JSON.parse(planSchema).properties.sport.enum)).toEqual(new Set(storedSports));
   });
 
   it('retains optional recording provenance when migrating the workout schema', async () => {
@@ -120,7 +120,7 @@ describe('manual workout release contract', () => {
     expect(schema.rls.read).toBeDefined();
   });
 
-  it.each(['walking', 'running'])('saves %s in history before requesting recomputation', async sport => {
+  it.each(['walking', 'running', 'trail_running', 'rowing'])('saves %s in history before requesting recomputation', async sport => {
     const base44 = client();
     const response = await logManualWorkout(base44, request({ ...payload, sport }));
     expect(response.status).toBe(200);
