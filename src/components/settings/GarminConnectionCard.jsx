@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,43 +26,69 @@ export default function GarminConnectionCard({ athleteId }) {
   const [error, setError] = useState(null);
   const [info, setInfo] = useState(null);
 
+  const [consentLink, setConsentLink] = useState(null);
+  const returnPending = useRef(false);
+
   const loadStatus = useCallback(async () => {
     try {
       const res = await base44.functions.invoke("garminSync", { action: "status" });
-      setStatus(res?.data || res || null);
+      const next = res?.data || res || null;
+      setStatus(next);
+      return next;
     } catch (e) {
       // A failed check must not read as "not connected", that would send someone
       // through a reconnect they don't need. The state is explicitly unknown.
       setStatus({ unknown: true });
       setError(e?.response?.data?.error || "Couldn't check your Garmin connection just now.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, []);
 
   useEffect(() => { loadStatus(); }, [loadStatus]);
 
+  useEffect(() => {
+    const onReturn = async () => {
+      if (!returnPending.current || document.visibilityState !== "visible") return;
+      returnPending.current = false;
+      setConsentLink(null);
+      const next = await loadStatus();
+      setInfo(next?.connected ? "Garmin is connected." : null);
+    };
+    window.addEventListener("focus", onReturn);
+    window.addEventListener("pageshow", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [loadStatus]);
+
   const connect = async () => {
-    setConnecting(true); setError(null); setInfo(null);
+    setConnecting(true); setError(null); setInfo(null); setConsentLink(null);
     try {
       const res = await base44.functions.invoke("garminSync", { action: "authorize" });
       const data = res?.data || res;
-      const url = data?.authorize_url;
-      if (!url) throw new Error(data?.error || "Garmin isn't accepting new connections right now.");
+      if (!data?.authorize_url) throw new Error(data?.error || "Garmin isn't accepting new connections right now.");
+      const url = new URL(data.authorize_url);
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error("Could not open Garmin securely.");
       if (window.self !== window.top) {
-        // Inside the builder preview an iframe redirect would strand the consent
-        // page, so open it as a real top-level window (same as COROS).
-        const popup = window.open(url, "_blank");
+        const popup = window.open(url.href, "_blank");
         if (!popup) {
-          setInfo(`Your browser blocked the window. Open Garmin manually: ${url}`);
-          setConnecting(false);
+          setConsentLink(url.href);
           return;
         }
-        window.addEventListener("focus", () => { loadStatus(); setConnecting(false); }, { once: true });
       } else {
-        window.location.href = url;
+        returnPending.current = true;
+        window.location.assign(url.href);
       }
+      returnPending.current = true;
+      setInfo("Finish authorizing in Garmin, then return here.");
     } catch (e) {
+      returnPending.current = false;
       setError(e?.response?.data?.error || e?.data?.error || e?.message || "Could not start the Garmin connection.");
+    } finally {
       setConnecting(false);
     }
   };
@@ -172,6 +198,12 @@ export default function GarminConnectionCard({ athleteId }) {
           )}
         </div>
       </div>
+      {consentLink && (
+        <a className="text-sm font-medium text-primary underline" href={consentLink} target="_blank" rel="noopener noreferrer"
+          onClick={() => { returnPending.current = true; }}>
+          Open Garmin consent
+        </a>
+      )}
       {error && <p className="text-sm text-destructive">{error}</p>}
       {info && <p className="text-sm text-primary break-words">{info}</p>}
       <p className="text-xs text-muted-foreground">

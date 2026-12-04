@@ -2,11 +2,13 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import { VALID_SPORTS, calcTrimp, normalizeSport, getOwnedAthlete } from '../../shared/workoutIngest.ts';
 import { resolveTimeInZone } from '../../shared/hrZones.ts';
 import { resolveActiveCalories } from '../../shared/calories.ts';
-import { hmacBase64Url } from '../../shared/oauth.ts';
+import { readGarminAuthorization, startGarminAuthorization } from '../../shared/garminPkce.ts';
 import { garminConfig, garminRedirectUri, refreshGarminToken } from '../../shared/garminAuth.ts';
 import { normalizeGarminRecovery, ingestRecovery } from '../../shared/recoveryIngest.ts';
 import { getSyncLookbackDays } from '../../shared/syncLookback.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
+
+import { verifiedAppOrigin } from '../../shared/verifiedAppOrigin.ts';
 
 // OAuth configuration and token refresh live in shared/garminAuth.ts so the
 // backfill function refetches stored activities with the same connection logic.
@@ -17,57 +19,95 @@ function requireConfig() {
 // Where the athlete's browser lands after consent. The X-Base44-App-Url header carries
 // the public app origin; deriving it from req.url would strand them on the runtime host.
 function appOrigin(req: Request): string {
-  const header = req.headers.get('X-Base44-App-Url');
-  if (header) return header.replace(/\/+$/, '');
-  try { return new URL(garminRedirectUri()).origin; } catch { return 'https://trainpacelab.base44.app'; }
+  return verifiedAppOrigin(req.headers.get('X-Base44-App-Url'), garminRedirectUri());
 }
 
-// Browser redirect: Garmin sends ?code=...&state=<athlete_id>.<sig>. No user session (it's a redirect
+function garminReturnPage(req: Request, title: string, message: string, status: number) {
+  const origin = appOrigin(req);
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
+<body style="font-family:system-ui;padding:1.5rem;max-width:32rem;margin:auto;line-height:1.5">
+<main><h1>${title}</h1><p>${message}</p>
+<p><a href="${origin}/settings">Back to TrainPaceLab settings</a></p></main>
+${status === 200 ? '<script>try{if(window.opener&&!window.opener.closed){window.close()}}catch{}</script>' : ''}
+</body></html>`;
+  return new Response(html, { status, headers: {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'private, no-store',
+    'Referrer-Policy': 'no-referrer',
+  } });
+}
+
+// Browser redirect: Garmin returns a code and the signed, expiring state. No user session (it's a redirect
 // landing), so authenticate via state HMAC + resolve the owner from the athlete profile's created_by_id.
 async function handleOAuthCallback(req, base44) {
-  const { clientId, clientSecret, tokenUrl, oauthConfigured } = requireConfig();
-  if (!oauthConfigured) return Response.json({ error: 'Garmin not configured' }, { status: 503 });
   const u = new URL(req.url);
   const code = u.searchParams.get('code');
-  const state = u.searchParams.get('state') || '';
-  if (!code) return Response.json({ error: 'Missing authorization code' }, { status: 400 });
-  const [athleteId, sig] = state.split('.');
-  if (!athleteId || !sig) return Response.json({ error: 'Invalid state' }, { status: 400 });
-  if (await hmacBase64Url(athleteId, clientSecret) !== sig) return Response.json({ error: 'Invalid state signature' }, { status: 401 });
+  const state = u.searchParams.get('state');
+  if (u.searchParams.get('error') === 'access_denied') {
+    return garminReturnPage(req, 'Garmin connection cancelled', 'Return to settings to try again when you’re ready.', 400);
+  }
+  if (u.searchParams.has('error') || !code || !state) {
+    return garminReturnPage(req, 'Garmin connection incomplete', 'Return to settings and start Connect Garmin again. Keep the Garmin consent page open until it finishes.', 400);
+  }
+
+  const { clientId, clientSecret, tokenUrl, oauthConfigured } = requireConfig();
+  if (!oauthConfigured) {
+    return garminReturnPage(req, 'Garmin connection unavailable', 'Return to settings and try again later.', 503);
+  }
+  const authorization = await readGarminAuthorization(state, clientSecret);
+  if (!authorization) {
+    return garminReturnPage(req, 'Garmin connection expired', 'Start a new Garmin connection from settings.', 401);
+  }
+  const { athleteId, verifier } = authorization;
 
   const redirectUri = garminRedirectUri();
   const tokenRes = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, client_secret: clientSecret }),
+    body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri, client_id: clientId, client_secret: clientSecret }),
   });
-  if (!tokenRes.ok) return Response.json({ error: `Token exchange failed: ${tokenRes.status}`, details: await tokenRes.text() }, { status: 502 });
-  const tok = await tokenRes.json();
+  if (!tokenRes.ok) {
+    console.warn('Garmin token exchange rejected', { status: tokenRes.status });
+    return garminReturnPage(req, 'Garmin could not finish connecting', 'Return to settings and start a new connection.', 502);
+  }
+  const tok = await tokenRes.json().catch(() => null);
+  if (typeof tok?.access_token !== 'string' || !tok.access_token) {
+    return garminReturnPage(req, 'Garmin could not finish connecting', 'Return to settings and start a new connection.', 502);
+  }
 
   const athlete = await base44.asServiceRole.entities.AthleteProfile.get(athleteId).catch(() => null);
-  if (!athlete) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
+  if (!athlete) return garminReturnPage(req, 'Athlete profile unavailable', 'Sign in to TrainPaceLab and try connecting Garmin again.', 404);
+
+  // Garmin's token response does not carry its API user ID. Push and ping
+  // callbacks identify the athlete by this ID, so verify it before saving.
+  const identityResponse = await fetch('https://apis.garmin.com/wellness-api/rest/user/id', {
+    headers: { Authorization: `Bearer ${tok.access_token}` },
+    redirect: 'error',
+  }).catch(() => null);
+  const identity = identityResponse?.ok ? await identityResponse.json().catch(() => null) : null;
+  const garminUserId = typeof identity?.userId === 'string' ? identity.userId.trim() : '';
+  if (!garminUserId || garminUserId.length > 256) {
+    console.warn('Garmin account identity unavailable', { status: identityResponse?.status ?? null });
+    return garminReturnPage(req, 'Garmin account could not be verified', 'Return to settings and start a new connection.', 502);
+  }
 
   const now = new Date();
-  const existing = await base44.asServiceRole.entities.GarminConnection.filter({ athlete_id: athleteId });
-  for (const c of existing) await base44.asServiceRole.entities.GarminConnection.delete(c.id);
-
-  await base44.asServiceRole.entities.GarminConnection.create({
-    athlete_id: athleteId, created_by_id: athlete.created_by_id,
-    garmin_user_id: tok.user_id || tok.garmin_user_id || null,
+  const connections = base44.asServiceRole.entities.GarminConnection;
+  const [existing] = await connections.filter({ athlete_id: athleteId });
+  const tokens = {
+    garmin_user_id: garminUserId,
     access_token: tok.access_token, refresh_token: tok.refresh_token || null,
-    token_expires_at: new Date(now.getTime() + (tok.expires_in || 3600) * 1000).toISOString(),
-    status: 'connected', connected_at: now.toISOString(), last_sync_at: null,
-  });
+    token_expires_at: new Date(now.getTime() + (Number(tok.expires_in) > 0 ? Number(tok.expires_in) : 3600) * 1000).toISOString(),
+    status: 'connected', connected_at: now.toISOString(), last_error: '',
+  };
+  if (existing) {
+    await connections.update(existing.id, tokens);
+  } else {
+    await connections.create({ ...tokens, athlete_id: athleteId, created_by_id: athlete.created_by_id, last_sync_at: null });
+  }
 
-  // Close the consent window we opened so the dashboard resumes untouched (it refreshes
-  // connection status on focus). No meta refresh — nothing force-reloads or redirect-loops.
-  const origin = appOrigin(req);
-  const html = `<!doctype html><meta charset="utf-8"><title>Garmin connected</title><body style="font-family:system-ui;padding:3rem;max-width:520px;margin:auto">
-<h2>Garmin connected</h2>
-<p style="color:#374151">Your workouts, sleep, HRV and resting heart rate will sync from now on.</p>
-<p style="margin-top:1.5rem"><a href="${origin}/settings">Back to settings</a></p>
-<script>try{if(window.opener&&!window.opener.closed){window.close()}}catch(e){}</script></body>`;
-  return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+  return garminReturnPage(req, 'Garmin connected', 'Return to TrainPaceLab to check your connection and sync your data.', 200);
 }
 
 async function handleAuthorize(req, base44) {
@@ -77,9 +117,9 @@ async function handleAuthorize(req, base44) {
   if (!oauthConfigured) return Response.json({ error: 'Garmin is not configured yet. Add GARMIN_CLIENT_ID and GARMIN_CLIENT_SECRET in your app secrets.' }, { status: 503 });
   const athlete = await getOwnedAthlete(base44, user.id);
   if (!athlete) return Response.json({ error: 'No athlete profile found' }, { status: 404 });
-  const state = `${athlete.id}.${await hmacBase64Url(athlete.id, clientSecret)}`;
+  const { state, challenge } = await startGarminAuthorization(athlete.id, clientSecret);
   const redirectUri = garminRedirectUri();
-  const params = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirectUri, state });
+  const params = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirectUri, state, code_challenge: challenge, code_challenge_method: 'S256' });
   const url = `${authorizeUrl}?${params.toString()}`;
   console.log('Garmin authorize →', authorizeUrl, '| redirect_uri:', redirectUri);
   return Response.json({ authorize_url: url, redirect_uri: redirectUri });
@@ -271,10 +311,12 @@ async function handleDisconnect(base44) {
 }
 
 Deno.serve(async (req) => {
+  const u = new URL(req.url);
+  const browserReturn = req.method === 'GET' && (!u.searchParams.get('action') ||
+    ['code', 'state', 'error'].some(key => u.searchParams.has(key)));
   try {
     const base44 = createClientFromRequest(req);
-    const u = new URL(req.url);
-    if (u.searchParams.get('code') && u.searchParams.get('state')) return await handleOAuthCallback(req, base44);
+    if (browserReturn) return await handleOAuthCallback(req, base44);
     const body = await req.json().catch(() => ({}));
     const action = body.action || u.searchParams.get('action');
     if (action === 'authorize') return await handleAuthorize(req, base44);
@@ -283,6 +325,10 @@ Deno.serve(async (req) => {
     if (action === 'disconnect') return await handleDisconnect(base44);
     return Response.json({ error: `Unknown action: ${action || '(none)'}` }, { status: 400 });
   } catch (error) {
+    if (browserReturn) {
+      console.warn('Garmin callback could not be completed');
+      return garminReturnPage(req, 'Garmin could not finish connecting', 'Return to settings and start a new connection.', 502);
+    }
     return Response.json({ error: error.message }, { status: 500 });
   }
 });

@@ -6,15 +6,15 @@
 import { env } from './oauth.ts';
 
 // Garmin's OAuth 2.0 endpoints are NOT on the data API host. The consent screen is
-// served by connect.garmin.com and tokens by diauth.garmin.com. Building the authorize
+// served by connect.garmin.com and tokens by connectapi.garmin.com. Building the authorize
 // URL by appending "/oauth2/authorize" to the data API base sent the browser to
 // Garmin's gateway with a path no proxy serves, returning:
 //   "Unable to identify proxy for host: apis-secure and url: /oauth2/authorize".
 export const DEFAULT_AUTHORIZE_URL = 'https://connect.garmin.com/oauth2Confirm';
-export const DEFAULT_TOKEN_URL = 'https://diauth.garmin.com/di-oauth2-service/oauth/token';
+export const DEFAULT_TOKEN_URL = 'https://connectapi.garmin.com/di-oauth2-service/oauth/token';
 // Public URL registered with Garmin as the redirect_uri. req.url inside the runtime is
 // the internal dispatcher address, which Garmin can never bounce back to.
-export const DEFAULT_REDIRECT_URI = 'https://trainpacelab.base44.app/functions/garminSync';
+export const DEFAULT_REDIRECT_URI = 'https://trainpacelab.com/api/garmin/oauth/callback';
 
 export function garminConfig() {
   const clientId = env('GARMIN_CLIENT_ID');
