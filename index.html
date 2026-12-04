@@ -2,6 +2,24 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // The Garmin developer portal redirects to this public SPA path.
+      if (window.location.pathname === "/api/garmin/oauth/callback") {
+        const received = new URLSearchParams(window.location.search);
+        const forwarded = new URLSearchParams();
+        for (const field of ["code", "state", "error"]) {
+          const values = received.getAll(field);
+          if (values.length === 1 && values[0].length <= 4096) forwarded.set(field, values[0]);
+        }
+        const referrer = document.createElement("meta");
+        referrer.name = "referrer";
+        referrer.content = "no-referrer";
+        document.head.appendChild(referrer);
+        history.replaceState(null, "", window.location.pathname);
+        const query = forwarded.toString();
+        window.location.replace("/functions/garminSync" + (query ? "?" + query : ""));
+      }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/assets/trainpacelab-icon.svg" />
     <link rel="apple-touch-icon" href="/assets/logo-300x300.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
