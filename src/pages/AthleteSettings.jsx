@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import GarminIntegration from "@/components/settings/GarminIntegration";
 import StravaIntegration from "@/components/settings/StravaIntegration";
 import WearableIntegrations from "@/components/settings/WearableIntegrations";
 import PrivacySecurityDashboard from "@/components/settings/PrivacySecurityDashboard";
+import PrivateHealthJournal from "@/components/settings/PrivateHealthJournal";
 
 // TIER_CONSTANTS mirrors updateAthleteProfile so editing the tier in Settings keeps the
 // CTL/ATL time constants consistent with the chosen philosophy.
@@ -39,6 +40,7 @@ const EMPTY_FORM = {
 };
 
 export default function AthleteSettings() {
+  const { hash } = useLocation();
   const [athlete, setAthlete] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [loading, setLoading] = useState(true);
@@ -47,6 +49,7 @@ export default function AthleteSettings() {
   const [message, setMessage] = useState(null);
   const [togglingCoach, setTogglingCoach] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleting, setDeleting] = useState(false);
 
   const handleToggleCoach = async (checked) => {
@@ -146,8 +149,11 @@ export default function AthleteSettings() {
     setResetting(true);
     setMessage(null);
     try {
-      await base44.functions.invoke("resetAthleteData", { athlete_id: athlete.id });
-      setMessage({ type: "success", text: "All data reset. Your profile remains, you can re-import workouts anytime." });
+      const response = await base44.functions.invoke("resetAthleteData", {
+        athlete_id: athlete.id, confirmation: "DELETE MY TRAINING DATA",
+      });
+      if (response?.data?.success !== true) throw new Error("Reset was not fully confirmed.");
+      setMessage({ type: "success", text: "Training data reset. Your profile remains and you can re-import workouts." });
     } catch (err) {
       setMessage({ type: "error", text: err?.response?.data?.error || "Could not reset your data." });
     }
@@ -155,11 +161,14 @@ export default function AthleteSettings() {
   };
 
   const handleDeleteAccount = async () => {
+    if (deleteConfirmation !== "DELETE MY ACCOUNT") return;
     setDeleting(true);
     setMessage(null);
     try {
-      await base44.functions.invoke("deleteAccount", {});
+      const response = await base44.functions.invoke("deleteAccount", { confirmation: "DELETE MY ACCOUNT" });
+      if (response?.data?.success !== true) throw new Error("Deletion was not fully confirmed.");
       setDeleteOpen(false);
+      setDeleteConfirmation("");
       await base44.auth.logout();
       window.location.href = "/";
     } catch (err) {
@@ -167,6 +176,14 @@ export default function AthleteSettings() {
       setDeleting(false);
     }
   };
+
+  useEffect(() => {
+    if (!loading && hash === "#private-health-journal") {
+      const journal = document.getElementById("private-health-journal");
+      journal?.scrollIntoView?.({ block: "start" });
+      journal?.focus({ preventScroll: true });
+    }
+  }, [hash, loading]);
 
   if (loading) {
     return (
@@ -375,6 +392,9 @@ export default function AthleteSettings() {
         </CardContent>
       </Card>
 
+      <div id="private-health-journal" tabIndex={-1} className="scroll-mt-20">
+        <PrivateHealthJournal />
+      </div>
       <PrivacySecurityDashboard athleteId={athlete.id} />
 
       <Card className="border-destructive/30">
@@ -399,7 +419,7 @@ export default function AthleteSettings() {
               <p className="text-sm font-medium text-destructive">Delete account</p>
               <p className="text-xs text-muted-foreground">Permanently deletes your user account and all associated data. This cannot be undone.</p>
             </div>
-            <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+            <AlertDialog open={deleteOpen} onOpenChange={(open) => { setDeleteOpen(open); if (!open) setDeleteConfirmation(""); }}>
               <AlertDialogTrigger asChild>
                 <Button variant="destructive" disabled={deleting}>
                   {deleting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <UserX className="w-4 h-4 mr-2" />}
@@ -413,11 +433,15 @@ export default function AthleteSettings() {
                     This permanently deletes your TrainPaceLab user account along with all workouts, plans, recovery data, and connections. The action is irreversible and you'll be signed out immediately.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
+                <Label htmlFor="delete-account-confirmation" className="text-xs">Type DELETE MY ACCOUNT to confirm</Label>
+                <Input id="delete-account-confirmation" value={deleteConfirmation} autoComplete="off"
+                  onChange={(e) => setDeleteConfirmation(e.target.value)}
+                  placeholder="DELETE MY ACCOUNT" disabled={deleting} />
                 <AlertDialogFooter>
                   <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
                   <AlertDialogAction
                     onClick={(e) => { e.preventDefault(); handleDeleteAccount(); }}
-                    disabled={deleting}
+                    disabled={deleting || deleteConfirmation !== "DELETE MY ACCOUNT"}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   >
                     {deleting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}

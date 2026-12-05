@@ -1,3 +1,4 @@
+import { readBoundedRequestBody } from './boundedRequestBody.ts';
 import { isCompleteCorosFit } from './corosRecordingArchive.ts';
 import { readPrivateRecording, savePrivateRecording, hashRecording, recordingStorageError, MAX_PRIVATE_RECORDING_BYTES } from './privateRecordingArchive.ts';
 import { parseFitWithLaps, parseTcx } from './workoutParsers.ts';
@@ -28,11 +29,11 @@ function formatOf(bytes: Uint8Array) {
   return /<TrainingCenterDatabase\b/.test(new TextDecoder().decode(bytes.subarray(0, 2048))) ? 'tcx' : null;
 }
 
-function validFormat(bytes: Uint8Array) {
+export function validOriginalWorkoutFormat(bytes: Uint8Array) {
   return formatOf(bytes) !== null;
 }
 
-function decodeWorkout(bytes: Uint8Array) {
+export function decodeOriginalWorkout(bytes: Uint8Array) {
   const format = formatOf(bytes);
   if (!format) return null;
   try {
@@ -68,27 +69,9 @@ function matches(workout, decoded) {
 
 async function readInput(req: Request, upload: boolean) {
   const limit = upload ? MAX_UPLOAD_REQUEST_BYTES : 1024;
-  if (Number(req.headers.get('Content-Length')) > limit) return { failure: 413 };
-  const reader = req.body?.getReader();
-  if (!reader) return { failure: 400 };
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const next = await reader.read();
-    if (next.done) break;
-    total += next.value.length;
-    if (total > limit) {
-      await reader.cancel().catch(() => {});
-      return { failure: 413 };
-    }
-    chunks.push(next.value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
+  const bytes = await readBoundedRequestBody(req, limit);
+  if (!bytes) return { failure: 413 };
+  if (!bytes.length) return { failure: 400 };
   const body = new Response(bytes, { headers: { 'Content-Type': req.headers.get('Content-Type') || 'application/json' } });
   if (!upload) return await body.json().catch(() => ({ failure: 400 }));
   const form = await body.formData().catch(() => null);
@@ -135,13 +118,13 @@ export async function handleWorkoutOriginalRecording(base44, req: Request) {
       }
     }
     if (!workout.original_recording_sha256) return json({ status: 'unavailable' });
-    const bytes = await readPrivateRecording(archive, scope, validFormat, false, workout.original_recording_sha256);
+    const bytes = await readPrivateRecording(archive, scope, validOriginalWorkoutFormat, false, workout.original_recording_sha256);
     if (!bytes) return error('The saved original did not pass verification.', 502);
     const sha256 = await hashRecording(bytes);
     if (input.action === 'download') {
       return json({ format: formatOf(bytes), sha256, file_b64: base64(bytes) });
     }
-    const decoded = decodeWorkout(bytes);
+    const decoded = decodeOriginalWorkout(bytes);
     if (!decoded) return error('Could not analyze the saved original recording.', 422);
     const { coverage, zones } = measureWorkoutRecording(workout, athlete, decoded);
     return json({ status: 'verified', format: decoded.format, sha256, analysis: recordingAnalysis(decoded, coverage, zones) });
@@ -157,14 +140,14 @@ async function attachRecording(base44, archive, scope, athlete, workout, file) {
   }
   if (file.size > MAX_PRIVATE_RECORDING_BYTES) return error('Original recordings must be 2 MiB or smaller.', 413);
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const decoded = decodeWorkout(bytes);
+  const decoded = decodeOriginalWorkout(bytes);
   if (!decoded || !file.name.toLowerCase().endsWith(`.${decoded.format}`)) {
     return error('This file could not be read as one supported FIT or TCX activity.', 422);
   }
   const duration = recordingDuration(workout);
   const sha256 = await hashRecording(bytes);
   const workoutStore = base44.asServiceRole.entities.WorkoutSession;
-  const saved = await readPrivateRecording(archive, scope, validFormat, false, workout.original_recording_sha256);
+  const saved = await readPrivateRecording(archive, scope, validOriginalWorkoutFormat, false, workout.original_recording_sha256);
   if (saved && await hashRecording(saved) !== sha256) return error('This workout already has a different original attached.', 409);
   if (!saved && workout.original_recording_sha256) return error('The saved original did not pass verification.', 502);
   if (!saved) {
@@ -188,7 +171,7 @@ async function attachRecording(base44, archive, scope, athlete, workout, file) {
     )) {
       return error('This recording also matches another workout. Keep the original until the sessions can be distinguished.', 409);
     }
-    await savePrivateRecording(archive, scope, athlete.created_by_id, bytes, validFormat);
+    await savePrivateRecording(archive, scope, athlete.created_by_id, bytes, validOriginalWorkoutFormat);
   }
 
   // If an archive write succeeded before the workout update timed out, a retry
@@ -206,7 +189,7 @@ async function attachRecording(base44, archive, scope, athlete, workout, file) {
   }
   if (!current.original_recording_sha256) {
     if (!matches(current, decoded)) return error('This workout changed while the file was being attached.', 409);
-    const canonical = await readPrivateRecording(archive, scope, validFormat, false);
+    const canonical = await readPrivateRecording(archive, scope, validOriginalWorkoutFormat, false);
     if (!canonical || await hashRecording(canonical) !== sha256) return error('A different original is already attached.', 409);
   }
 

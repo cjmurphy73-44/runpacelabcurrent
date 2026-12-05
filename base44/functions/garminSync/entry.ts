@@ -1,13 +1,10 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
-import { VALID_SPORTS, calcTrimp, normalizeSport, getOwnedAthlete } from '../../shared/workoutIngest.ts';
-import { resolveTimeInZone } from '../../shared/hrZones.ts';
-import { resolveActiveCalories } from '../../shared/calories.ts';
+import { getOwnedAthlete } from '../../shared/workoutIngest.ts';
 import { readGarminAuthorization, startGarminAuthorization } from '../../shared/garminPkce.ts';
-import { garminConfig, garminRedirectUri, refreshGarminToken } from '../../shared/garminAuth.ts';
-import { normalizeGarminRecovery, ingestRecovery } from '../../shared/recoveryIngest.ts';
+import { garminConfig, garminRedirectUri } from '../../shared/garminAuth.ts';
+import { env } from '../../shared/oauth.ts';
 import { getSyncLookbackDays } from '../../shared/syncLookback.ts';
-import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
-
+import { syncGarminAthlete } from '../../shared/garminSyncRunner.ts';
 import { verifiedAppOrigin } from '../../shared/verifiedAppOrigin.ts';
 
 // OAuth configuration and token refresh live in shared/garminAuth.ts so the
@@ -147,157 +144,47 @@ async function handleStatus(base44) {
 async function handleSyncHistorical(base44) {
   const user = await base44.auth.me();
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  const { apiBase, dataConfigured } = requireConfig();
-  if (!dataConfigured) return Response.json({ error: 'Garmin is not configured yet.' }, { status: 503 });
   const athlete = await getOwnedAthlete(base44, user.id);
   if (!athlete) return Response.json({ error: 'No athlete profile found' }, { status: 404 });
   const conns = await base44.asServiceRole.entities.GarminConnection.filter({ athlete_id: athlete.id });
   const conn = conns[0];
   if (!conn || !conn.access_token) return Response.json({ error: 'Garmin account not connected' }, { status: 409 });
 
-  let accessToken = conn.access_token;
-  try {
-    ({ accessToken } = await refreshGarminToken(conn, base44));
-  } catch (e) {
-    return Response.json(
-      { error: e.message, needs_reconnect: /reconnect/i.test(e.message) },
-      { status: /reconnect/i.test(e.message) ? 409 : 502 },
-    );
-  }
-
   const lookbackDays = await getSyncLookbackDays(base44, user.id);
-  const lookbackCutoff = lookbackDays === Infinity ? null : new Date(Date.now() - lookbackDays * 86400000);
-  let imported = 0, errors = 0, recoveryImported = 0;
-  let trainingLoadRefreshed = true;
-  try {
-    const res = await fetch(`${apiBase}/activities`, { headers: { Authorization: `Bearer ${accessToken}` } });
-    if (!res.ok) { await base44.asServiceRole.entities.GarminConnection.update(conn.id, { last_error: `Historical fetch failed: ${res.status}` }); return Response.json({ error: `Historical fetch failed: ${res.status}` }, { status: 502 }); }
-    const data = await res.json();
-    let list = Array.isArray(data) ? data : (data.activities || data.items || data.data || []);
-    if (lookbackCutoff) list = list.filter((a) => {
-      const d = a.date || (a.start_time ? a.start_time.slice(0, 10) : null) || (a.timestamp ? a.timestamp.slice(0, 10) : null);
-      return d && new Date(d) >= lookbackCutoff;
-    });
-    const restHr = athlete.resting_hr || 60, maxHr = athlete.max_heart_rate || 190;
-    const toCreate = [];
+  const { status, body } = await syncGarminAthlete(base44, athlete, conn, lookbackDays);
+  return Response.json(body, { status });
+}
 
-    // Preload every session that could collide with this pull in one batched query.
-    // The old per-activity filter() fired one list call per workout, which is what
-    // tripped the platform's per-minute entity limit during a long backfill.
-    const pullDates = [...new Set(list.map((a) =>
-      a.date || (a.start_time ? String(a.start_time).slice(0, 10) : null) || (a.timestamp ? String(a.timestamp).slice(0, 10) : null)
-    ).filter(Boolean))];
-    const existingByDate = new Map<string, any[]>();
-    for (let i = 0; i < pullDates.length; i += 100) {
-      const rows = await base44.asServiceRole.entities.WorkoutSession.filter(
-        { athlete_id: athlete.id, date: { $in: pullDates.slice(i, i + 100) } },
-        'date',
-        500,
-      );
-      for (const s of (Array.isArray(rows) ? rows : rows?.items || [])) {
-        const bucket = existingByDate.get(s.date) || [];
-        bucket.push(s);
-        existingByDate.set(s.date, bucket);
-      }
-    }
-
-    const positiveOrNull = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
-
-    for (const a of list) {
-      const date = a.date || (a.start_time ? a.start_time.slice(0, 10) : null) || (a.timestamp ? a.timestamp.slice(0, 10) : null);
-      const durationSeconds = Number(a.duration_seconds ?? a.duration ?? a.elapsed_time ?? 0);
-      const durationMinutes = durationSeconds / 60 || Number(a.duration_minutes || 0);
-      if (!date || isNaN(Date.parse(date)) || durationMinutes < 1 || durationMinutes > 1440) { errors++; continue; }
-      const sport = normalizeSport(a.sport || a.activity_type || a.type);
-      let distanceKm = Number(a.distance_km ?? 0); if (!distanceKm && a.distance_m) distanceKm = a.distance_m / 1000;
-      const sameDay = existingByDate.get(date) || [];
-      const isDuplicate = (s) => s.sport === sport && Math.abs((s.duration_minutes || 0) - durationMinutes) < 1 && Math.abs((s.distance_km || 0) - distanceKm) < 0.1;
-      if (sameDay.some(isDuplicate) || toCreate.some((s) => s.date === date && isDuplicate(s))) continue;
-
-      const avgHr = Number(a.avg_heart_rate ?? a.average_heart_rate) || null;
-      const maxHrRow = Number(a.max_heart_rate) || null;
-      // Garmin's own active-calorie and ambient readings, when the account supplies them.
-      const nativeKcal = positiveOrNull(a.active_kilocalories ?? a.activeCalories ?? a.calories);
-      const temperatureC = positiveOrNull(a.average_temperature ?? a.avg_temperature ?? a.temperature_c);
-      const humidityPct = positiveOrNull(a.humidity ?? a.average_humidity);
-      const zoneResult = resolveTimeInZone({
-        laps: [],
-        avgHr,
-        durationSeconds: Math.round(durationMinutes * 60),
-        restHr,
-        maxHr,
-      });
-      const energy = resolveActiveCalories({
-        nativeKcal,
-        durationMin: durationMinutes,
-        avgHr,
-        weightKg: athlete.weight_kg,
-        age: athlete.age,
-        sex: athlete.sex,
-        temperatureC,
-        humidityPct,
-      });
-
-      toCreate.push({
-        athlete_id: athlete.id,
-        created_by_id: athlete.created_by_id,
-        date,
-        sport,
-        duration_minutes: Math.round(durationMinutes * 100) / 100,
-        duration_seconds: Math.round(durationMinutes * 60),
-        distance_km: Math.round(distanceKm * 100) / 100,
-        avg_hr: avgHr || undefined,
-        max_hr: maxHrRow || undefined,
-        source_format: 'webhook',
-        session_trimp: avgHr ? calcTrimp(durationMinutes, avgHr, restHr, maxHr, athlete.sex) : 0,
-        load_source: avgHr ? 'summary' : 'none',
-        zone_seconds: zoneResult.zone_seconds,
-        zone_method: zoneResult.zone_method,
-        zone_bounds_bpm: zoneResult.zone_bounds_bpm,
-        temperature_c: temperatureC ?? undefined,
-        humidity_pct: humidityPct ?? undefined,
-        ...energy,
-      });
-    }
-    for (let i = 0; i < toCreate.length; i += 500) await base44.asServiceRole.entities.WorkoutSession.bulkCreate(toCreate.slice(i, i + 500));
-    imported = toCreate.length;
-    if (imported) {
-      const load = await recomputeCTLATLTSB(base44, athlete.id).catch(() => null);
-      trainingLoadRefreshed = load?.success === true;
-    }
-
-    // Recovery backfill: pull recent daily summaries (sleep / HRV / resting HR / body battery /
-    // stress / training readiness) through the same normalizer + ingest path used by live
-    // webhook pushes, so newly-connected athletes get rolling baselines immediately instead of
-    // waiting for pushes to accumulate. Best-effort — no-ops if the endpoint is unavailable.
-    try {
-      const rRes = await fetch(`${apiBase}/dailies`, { headers: { Authorization: `Bearer ${accessToken}` } });
-      if (rRes.ok) {
-        const rData = await rRes.json();
-        const dailies = Array.isArray(rData) ? rData : (rData.dailies || rData.items || rData.data || []);
-        if (dailies.length) {
-          const history = await base44.asServiceRole.entities.DailyMetrics.filter({ athlete_id: athlete.id }, '-date', 30);
-          for (const d of dailies) {
-            const normalized = normalizeGarminRecovery(d);
-            if (!normalized) continue;
-            try {
-              const result = await ingestRecovery(base44, athlete.id, normalized, 'garmin', history);
-              if (!result?.skipped) recoveryImported++;
-            } catch { /* per-day best-effort */ }
-          }
-        }
-      }
-    } catch { /* recovery backfill is best-effort */ }
-
-    await base44.asServiceRole.entities.GarminConnection.update(conn.id, {
-      last_sync_at: new Date().toISOString(),
-      last_error: trainingLoadRefreshed ? '' : 'Workouts saved; training load could not be refreshed.',
-    });
-  } catch (e) {
-    await base44.asServiceRole.entities.GarminConnection.update(conn.id, { last_error: e.message });
-    return Response.json({ error: e.message }, { status: 500 });
+// Scheduled (workflow) entry point: refresh tokens + sync every connected athlete. Admin-only:
+// the scheduled workflow runs under an admin identity so it carries a session; anonymous or
+// non-admin callers are rejected to prevent on-demand cross-tenant token use. Per-athlete
+// try/catch so one bad connection never aborts the loop.
+async function handleSyncAll(base44) {
+  const user = await base44.auth.me().catch(() => null);
+  if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (user.role !== 'admin') return Response.json({ error: 'Admin only' }, { status: 403 });
+  if (env('GARMIN_SCHEDULED_SYNC') !== 'enabled') {
+    return Response.json({ error: 'Scheduled Garmin sync is disabled' }, { status: 409 });
   }
-  return Response.json({ success: true, imported, errors, recovery_imported: recoveryImported, training_load_refreshed: trainingLoadRefreshed });
+  // Only 'connected' rows are synced; rows flagged 'expired' wait for the athlete to reconnect.
+  const conns = await base44.asServiceRole.entities.GarminConnection.filter({ status: 'connected' });
+  const results = [];
+  for (const conn of conns) {
+    if (!conn.access_token) continue;
+    const athlete = await base44.asServiceRole.entities.AthleteProfile.get(conn.athlete_id).catch(() => null);
+    if (!athlete) { results.push({ athlete_id: conn.athlete_id, skipped: 'athlete not found' }); continue; }
+    // Fail closed to the free-tier window when the owning user is unknown, so a missing
+    // owner can never be read as an unlimited-history entitlement.
+    const lookbackDays = athlete.created_by_id ? await getSyncLookbackDays(base44, athlete.created_by_id) : 90;
+    try {
+      const { status, body } = await syncGarminAthlete(base44, athlete, conn, lookbackDays);
+      results.push({ athlete_id: conn.athlete_id, status, ...body });
+    } catch (e) {
+      await base44.asServiceRole.entities.GarminConnection.update(conn.id, { last_error: e.message }).catch(() => {});
+      results.push({ athlete_id: conn.athlete_id, error: e.message });
+    }
+  }
+  return Response.json({ success: true, processed: results.length, results });
 }
 
 async function handleDisconnect(base44) {
@@ -322,6 +209,7 @@ Deno.serve(async (req) => {
     if (action === 'authorize') return await handleAuthorize(req, base44);
     if (action === 'status') return await handleStatus(base44);
     if (action === 'sync_historical') return await handleSyncHistorical(base44);
+    if (action === 'sync_all') return await handleSyncAll(base44);
     if (action === 'disconnect') return await handleDisconnect(base44);
     return Response.json({ error: `Unknown action: ${action || '(none)'}` }, { status: 400 });
   } catch (error) {

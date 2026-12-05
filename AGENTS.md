@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## Master Development Roadmap
+
+Read [docs/MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) before selecting or implementing any development milestone. Athlete Intelligence 2.0 is the shared product direction. Follow its workstream ownership, evidence requirements, controlled release gates and definition of done. Preserve explicit owner instructions and existing security restrictions; verify current code and concurrent ownership rather than treating historical roadmap status as live evidence.
+
 ## Project Context
 
 This is a Base44 app repository. Treat it as user-owned application code, keep changes focused on the user's request, and preserve existing project conventions.

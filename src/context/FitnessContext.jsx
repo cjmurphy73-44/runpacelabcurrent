@@ -17,24 +17,25 @@ export function FitnessProvider({ athleteId, children }) {
 
   const { dailyMetricsRepo, workoutSessionRepo } = useServices();
 
-  const { data: metricsData, isLoading: metricsLoading, isFetched: metricsFetched, refetch: refetchMetrics } = useQuery({
+  const { data: metricsData, isLoading: metricsLoading, isFetched: metricsFetched, isError: metricsError, refetch: refetchMetrics } = useQuery({
     queryKey: ["dailyMetrics", athleteId, visibleRange],
     queryFn: () => dailyMetricsRepo.filter({ athlete_id: athleteId }, "-date", visibleRange),
     enabled: !!athleteId,
     staleTime: 60 * 1000,
-    placeholderData: (prev) => prev,
+    // Never display data from a previously selected athlete as placeholder data.
   });
 
-  const { data: sessionData, isLoading: sessionLoading, isFetched: sessionFetched, refetch: refetchSessions } = useQuery({
+  const { data: sessionData, isLoading: sessionLoading, isFetched: sessionFetched, isError: sessionsError, refetch: refetchSessions } = useQuery({
     queryKey: ["workoutSessions", athleteId, visibleRange],
     queryFn: () => workoutSessionRepo.filter({ athlete_id: athleteId }, "-date", visibleRange),
     enabled: !!athleteId,
     staleTime: 60 * 1000,
-    placeholderData: (prev) => prev,
+    // New athlete identity must get its own verified session history.
   });
 
   const isLoading = metricsLoading || sessionLoading;
-  const isFetched = metricsFetched && sessionFetched;
+  const dataUnavailable = metricsError || sessionsError;
+  const isFetched = metricsFetched && sessionFetched && !dataUnavailable;
   const refetch = async () => {
     await Promise.all([refetchMetrics(), refetchSessions()]);
   };
@@ -100,6 +101,9 @@ export function FitnessProvider({ athleteId, children }) {
     isInitialLoading,
     isRefetching,
     isFetched,
+    dataUnavailable,
+    metricsUnavailable:metricsError,
+    sessionsUnavailable:sessionsError,
     visibleRange,
     setVisibleRange,
     reload: refetch,

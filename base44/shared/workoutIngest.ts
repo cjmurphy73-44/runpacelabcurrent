@@ -5,7 +5,7 @@
 
 import fitParser from 'npm:fit-file-parser';
 
-export { VALID_WORKOUT_SPORTS as VALID_SPORTS } from './workoutSports.ts';
+export { VALID_WORKOUT_SPORTS as VALID_SPORTS, normalizeSport } from './workoutSports.ts';
 export { getOwnedAthlete } from './ownership.ts';
 
 // Banister's HR-based TRIMP (sex-weighted exponential), the primary session stress metric.
@@ -18,18 +18,8 @@ export function calcTrimp(durationMin, avgHr, restHr, maxHr, sex) {
   return Math.round(durationMin * hrr * a * Math.exp(b * hrr) * 100) / 100;
 }
 
-// Maps a raw activity-type string from a wearable export to our sport enum.
-export function normalizeSport(raw) {
-  if (!raw) return 'running';
-  const s = String(raw).trim().toLowerCase();
-  if (/walk/.test(s)) return 'walking';
-  if (/run/.test(s)) return 'running';
-  if (/(bike|cycl|ride|mtb)/.test(s)) return 'cycling';
-  if (/swim/.test(s)) return 'swimming';
-  if (/tri(athlon)?/.test(s)) return 'triathlon';
-  if (/(strength|gym|weight|hiit|core)/.test(s)) return 'strength';
-  return 'other';
-}
+// Sport mapping lives in workoutSports.ts and is re-exported above, so every ingest
+// path (webhooks, historical syncs, file import) recognises the same activity set.
 
 // Public URL of the calling backend function — used as OAuth redirect_uri and to build personalized webhook URLs.
 export function selfUrl(req) {

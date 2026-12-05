@@ -55,7 +55,7 @@ export default function UserGuide() {
             <Sparkles className="w-5 h-5 text-primary mt-0.5 shrink-0" />
             <div>
               <p className="font-heading font-semibold">New here? Start here.</p>
-              <p className="text-sm text-muted-foreground">Create a profile, import one workout, and you're running in under five minutes.</p>
+              <p className="text-sm text-muted-foreground">Create a profile, import a workout or log one manually, then start exploring your saved training history.</p>
             </div>
           </div>
           <div className="flex gap-2 shrink-0">
@@ -94,7 +94,7 @@ export default function UserGuide() {
             </ol>
             <Card className="bg-muted/40">
               <CardContent className="pt-4 text-xs text-muted-foreground">
-                Tip: you don't need perfect data to start. A single 30-minute session with heart rate is enough to see your fitness and form move. You can refine thresholds in Settings later.
+                You can start with one workout, but reliable training trends need enough comparable sessions and good recording coverage. Missing sensor data is labelled rather than estimated as a measured result.
               </CardContent>
             </Card>
           </GuideSection>
@@ -143,18 +143,18 @@ export default function UserGuide() {
                 </Card>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">Prefer less jargon? Toggle <span className="font-medium">Simplified</span> mode in the header, it swaps technical terms for plain English across the app.</p>
+            <p className="text-xs text-muted-foreground">Start with the recorded-training summary on Home. Expand the eight-week chart, sport breakdown or source-quality details only when you need the underlying evidence.</p>
           </GuideSection>
 
           <GuideSection id="recovery" icon={HeartPulse} title="Recovery & health" description="How recovery data flows in and what your readiness score means.">
-            <p>Recovery metrics (HRV, sleep, resting heart rate) come from a connected wearable automatically, or you can log them manually in the Recovery Center. When a wearable provides data for a day, it overrides any manual entry, the device is authoritative.</p>
-            <p>Your <span className="font-medium">Readiness</span> score blends HRV, sleep, resting HR, stress/Body Battery and your current Form into one 0–100 number that's comparable across devices. Your watch's own readiness score is shown next to it so you can compare.</p>
+            <p>Recovery observations may come from supported connected services or manual entries. Check each observation's source and freshness; a device measurement is not automatically complete or more reliable than every manual report.</p>
+            <p>Readiness is a modelled estimate based on the recovery inputs actually available for you. Missing measurements reduce what can be concluded, and scores from different devices are not necessarily directly comparable.</p>
             <p className="text-xs text-muted-foreground"><Link to="/recovery" className="text-primary hover:underline">Open the Recovery Center →</Link></p>
           </GuideSection>
 
           <GuideSection id="plans" icon={CalendarRange} title="Training plans" description="How an adaptive plan is generated and how to read it.">
             <p>On the Plan page, generate a plan anchored to your goal race. We use your VDOT, heart-rate zones, current Form, injury history and chosen training philosophy to build day-by-day sessions for your tier.</p>
-            <p>A new plan starts as a <span className="font-medium">draft</span>, review the macrocycle and weekly breakdown, then Confirm to commit it to your calendar. As you complete sessions, we reconcile actuals against the prescription and the adaptive engine can re-plan if you drift.</p>
+            <p>A new plan starts as a <span className="font-medium">draft</span>, review the macrocycle and weekly breakdown, then Confirm to commit it to your calendar. As you complete workouts, recorded results can be reviewed alongside the plan. Proposed adjustments are suggestions; automatic production plan approval is not currently enabled.</p>
             <p className="text-xs text-muted-foreground"><Link to="/plan" className="text-primary hover:underline">Go to your plan →</Link></p>
           </GuideSection>
 

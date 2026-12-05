@@ -46,7 +46,7 @@ export default function WebhookSyncPanel({ athleteId }) {
   };
 
   const regenerate = async () => {
-    if (!window.confirm("Regenerating your API key will invalidate the old URL, any service still using the old key will stop syncing. Continue?")) return;
+    if (!window.confirm("Regenerating your API key will invalidate the previous key. Any service using it must be updated. Continue?")) return;
     await generate();
   };
 
@@ -72,7 +72,7 @@ export default function WebhookSyncPanel({ athleteId }) {
             <WebhookIcon className="w-4 h-4 text-primary" /> Your webhook endpoint
           </CardTitle>
           <CardDescription>
-            POST workout summaries to this URL to auto-import. Each URL carries a personal API key, keep it private.
+            POST workouts to this URL using the X-Api-Key request header. The URL contains no secret. Keep your API key private.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -84,7 +84,7 @@ export default function WebhookSyncPanel({ athleteId }) {
               <FeatureGate feature="unlimited_sync" plan={plan} compact>
                 <Button onClick={generate} disabled={generating}>
                   {generating ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <KeyRound className="w-4 h-4 mr-2" />}
-                  Generate webhook URL & API key
+                  Generate endpoint & API key
                 </Button>
               </FeatureGate>
             </div>

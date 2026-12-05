@@ -15,6 +15,8 @@ import { env } from './oauth.ts';
 import { parseFitWithLaps } from './workoutParsers.ts';
 import { assertSafeFileUrl } from './urlGuard.ts';
 import { fitUrlsFromText } from './corosFitUrls.ts';
+import { isCompleteCorosFit } from './corosRecordingArchive.ts';
+import { readBoundedProviderFit } from './providerFitDownload.ts';
 export { fitUrlsFromText } from './corosFitUrls.ts';
 
 export const COROS_MCP_RESOURCE = 'https://mcpus.coros.com/mcp';
@@ -111,6 +113,38 @@ export async function mcpToolCall(token: string, toolName: string, args: any): P
   if (!call.json) throw new Error(`MCP tools/call returned no JSON: ${call.raw || `HTTP ${call.status}`}`);
   if (call.json.error) throw new Error(`MCP ${toolName} error: ${call.json.error.message || JSON.stringify(call.json.error)}`);
   return call.json.result;
+}
+
+// Discovery reads tool metadata only. Never invoke the menstrual tool from
+// routine sync or treat its availability as proof of historical records.
+export async function corosSupportsCycleRead(token: string): Promise<boolean> {
+  const init = await mcpPost(token, null, {
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: {
+      protocolVersion: COROS_MCP_PROTOCOL_VERSION, capabilities: {},
+      clientInfo: { name: 'TrainPaceLab', version: '1.0' },
+    },
+  });
+  if (init.status !== 200 || !init.json?.result) throw new Error('coros_discovery_unavailable');
+  await mcpPost(token, init.sessionId, {
+    jsonrpc: '2.0', method: 'notifications/initialized',
+  }, false);
+  let cursor: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const listing = await mcpPost(token, init.sessionId, {
+      jsonrpc: '2.0', id: 2 + page, method: 'tools/list',
+      params: cursor ? { cursor } : {},
+    });
+    const result = listing.json?.result;
+    if (listing.status !== 200 || !Array.isArray(result?.tools)) {
+      throw new Error('coros_discovery_unavailable');
+    }
+    if (result.tools.some(tool => tool?.name === 'queryMenstruationCycles')) return true;
+    if (!result.nextCursor) return false;
+    if (typeof result.nextCursor !== 'string' || result.nextCursor === cursor) break;
+    cursor = result.nextCursor;
+  }
+  throw new Error('coros_discovery_incomplete');
 }
 
 // MCP tool results arrive as { content: [ { type: 'text', text: '<json>' } ] }.
@@ -214,7 +248,9 @@ export async function queryCorosRecords(accessToken: string, startDate: string, 
 // on the next. Only the https URLs on COROS storage are used.
 // Download and parse one activity's original FIT file. Returns null when COROS has no
 // file for the activity or the file does not decode — the caller then keeps the summary.
-export async function downloadCorosFit(accessToken: string, labelId: string | number, sportType: number | string | null): Promise<{ fileType: string; stream: any[]; laps: any[] } | null> {
+// Exact source bytes are carried only for complete, bounded FIT files so that
+// the importer can publish an independent private readback-verified archive.
+export async function downloadCorosFit(accessToken: string, labelId: string | number, sportType: number | string | null): Promise<{ fileType: string; stream: any[]; laps: any[]; originalBytes?: Uint8Array } | null> {
   if (!labelId) return null;
   let urls: string[] = [];
   try {
@@ -234,12 +270,18 @@ export async function downloadCorosFit(accessToken: string, labelId: string | nu
     try {
       const res = await fetchWithTimeout(url, {}, 30000);
       if (!res.ok) continue;
-      const buf = new Uint8Array(await res.arrayBuffer());
+      const buf = await readBoundedProviderFit(res);
+      if (!buf) continue;
       // FIT header: bytes 8..12 spell ".FIT"; anything else is not a decodable activity file.
       const isFit = buf.length > 14 && buf[8] === 0x2e && buf[9] === 0x46 && buf[10] === 0x49 && buf[11] === 0x54;
       if (!isFit) continue;
       const parsed = parseFitWithLaps(buf);
-      if (parsed?.stream?.length) return { fileType: 'fit', stream: parsed.stream, laps: parsed.laps || [] };
+      if (parsed?.stream?.length) return {
+        fileType: 'fit', stream: parsed.stream, laps: parsed.laps || [],
+        // Invalid/oversized FIT bodies can still supply a parseable summary,
+        // but MUST NOT be represented as a verified preserved original.
+        originalBytes: buf.length <= 2 * 1024 * 1024 && isCompleteCorosFit(buf) ? buf : undefined,
+      };
     } catch (e) {
       console.warn('COROS FIT download failed:', (e as Error).message);
     }

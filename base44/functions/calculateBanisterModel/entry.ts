@@ -1,4 +1,4 @@
-import { Base44, Base44FunctionContext } from "@base44/cloud";
+import { createClientFromRequest } from "npm:@base44/sdk@0.8.38";
 
 interface BanisterLoadInput {
   date: string;
@@ -87,11 +87,7 @@ export function computeBanisterTimeline(inputs: BanisterLoadInput[], initialCtl:
   });
 }
 
-export default async function (
-  base44: Base44,
-  context: Base44FunctionContext,
-  args: CalculateBanisterModelArgs
-) {
+export function computeBanisterRequest(args: CalculateBanisterModelArgs) {
   const { 
     durationMinutes, avgHr, restHr, maxHr, sex,
     previousCtl, dailyTss, timeConstant, previousAtl,
@@ -120,3 +116,33 @@ export default async function (
 
   return { error: "Invalid arguments provided for Banister model calculation." };
 }
+
+// The deployed Base44 runtime calls authenticated HTTP handlers, not an
+// injected (base44, context, args) export. This endpoint is read-only.
+export async function handleBanisterHttp(req: Request, client?: any): Promise<Response> {
+  if(req.method!=="POST") return Response.json({error:"Method not allowed"},{status:405});
+  const base44=client??createClientFromRequest(req);
+  const user=await base44.auth.me().catch(()=>null);
+  if(!user?.id)return Response.json({error:"Unauthorized"},{status:401});
+  const args=await req.json().catch(()=>null);
+  if(!args||typeof args!=="object"||Array.isArray(args))
+    return Response.json({error:"Invalid input"},{status:400});
+  const allowed=["durationMinutes","avgHr","restHr","maxHr","sex","previousCtl",
+    "dailyTss","timeConstant","previousAtl","ctl","atl","inputs","initialCtl","initialAtl"];
+  if(Object.keys(args).some(key=>!allowed.includes(key)) ||
+     Object.entries(args).some(([key,value])=>key!=="inputs" && key!=="sex" &&
+       (typeof value!=="number"||!Number.isFinite(value)||Math.abs(value)>1e6)) ||
+     (args.sex!==undefined&&!["male","female"].includes(args.sex)) ||
+     (args.inputs!==undefined&&(!Array.isArray(args.inputs)||args.inputs.length>3660||
+        args.inputs.some((row:any)=>!row||typeof row.date!=="string"||
+          !/^\\d{4}-\\d{2}-\\d{2}$/.test(row.date)||
+          typeof row.tss!=="number"||!Number.isFinite(row.tss)||
+          row.tss<0||row.tss>10000))) ||
+     (args.timeConstant!==undefined && (args.timeConstant<=0||args.timeConstant>365)) ||
+     (args.durationMinutes!==undefined && (args.durationMinutes<0||args.durationMinutes>1440)))
+    return Response.json({error:"Invalid input"},{status:400});
+  const result=computeBanisterRequest(args);
+  return "error" in result ? Response.json(result,{status:400}) :
+    Response.json(result,{headers:{"Cache-Control":"private, no-store"}});
+}
+Deno.serve((req:Request)=>handleBanisterHttp(req));

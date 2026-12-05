@@ -2,21 +2,29 @@ import React, { useState } from 'react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 
-export default function AthletePlanAdjustmentReview({ athleteId, onApplied, disabled = false }) {
+export default function AthletePlanAdjustmentReview({ athleteId, onApplied, disabled = false, reflectionWorkoutId = null }) {
   const [busy, setBusy] = useState(false);
   const [proposal, setProposal] = useState(null);
   const [selected, setSelected] = useState([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [includeEffort,setIncludeEffort]=useState(false);
 
   async function preview() {
     setBusy(true); setError(''); setNotice(''); setProposal(null); setSelected([]);
     try {
-      const res = await base44.functions.invoke('requestMicroadjustment', { athlete_id: athleteId, mode: 'preview' });
+      const res = await base44.functions.invoke('requestMicroadjustment', {
+        athlete_id: athleteId, mode: 'preview',
+        ...(reflectionWorkoutId&&includeEffort?{
+          reflection_workout_id:reflectionWorkoutId,consent_to_rpe:true,
+        }:{}),
+      });
       const data = res?.data;
       if (!data?.success || data?.mode !== 'preview' || !Array.isArray(data.proposed)) {
         throw new Error('Coaching suggestions are unavailable. Your plan is unchanged.');
       }
+      if(reflectionWorkoutId&&includeEffort&&!data.reflection_rpe_included)
+        throw new Error('The saved effort rating was not confirmed in the suggestion. Your plan is unchanged.');
       setProposal(data);
       if (!data.approval_available) setNotice('Approval is not configured in this environment. Your plan remains unchanged.');
     } catch (e) { setError(e?.response?.data?.error || e?.message || 'Could not prepare suggestions.'); }
@@ -52,6 +60,13 @@ export default function AthletePlanAdjustmentReview({ athleteId, onApplied, disa
           risk, medical clearance or a guaranteed response. Nothing changes without your approval.
         </p>
       </div>
+      {reflectionWorkoutId && <label className="flex items-start gap-3 rounded-lg border border-border bg-secondary/25 p-3 text-sm">
+        <input type="checkbox" className="mt-1 h-4 w-4 accent-primary" checked={includeEffort}
+          disabled={busy||disabled} onChange={e=>{setIncludeEffort(e.target.checked);setProposal(null);setSelected([]);setNotice('');}} />
+        <span><strong className="block">Include my saved effort rating in this coaching preview</strong>
+          <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">Optional, one-time sharing of RPE with the AI plan-preview service. Your private note is never shared. Your plan cannot change automatically.</span>
+        </span>
+      </label>}
       <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={preview}>
         {busy ? 'Checking…' : 'Get coaching suggestions'}
       </Button>
@@ -61,6 +76,7 @@ export default function AthletePlanAdjustmentReview({ athleteId, onApplied, disa
       {proposal && (
         <div className="space-y-3">
           <p className="text-sm">{proposal.summary || 'Review each suggestion before approving.'}</p>
+          {proposal.reflection_rpe_included&&<p className="text-xs font-medium">Your saved effort rating was included for this preview; your private note was excluded.</p>}
           <p className="text-xs text-muted-foreground">
             Evidence quality: {proposal.evidence?.confidence || 'limited'}. Choose one proposed session change at a time. Suggestions expire after 10 minutes.
             Missing recordings and recovery signals may affect the result.

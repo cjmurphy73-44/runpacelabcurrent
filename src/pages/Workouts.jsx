@@ -1,6 +1,9 @@
 import React, { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { invalidateAthleteTrainingViews } from "@/lib/invalidateAthleteTrainingViews";
 import { Link } from "react-router-dom";
+import {Input} from "@/components/ui/input";
+import {historyDateRange,mergeHistoryPages,searchLoadedWorkouts,validHistoryDay} from "@/lib/workoutHistoryUtility";
 import { base44 } from "@/api/base44Client";
 import { useAthlete } from "@/hooks/useAthlete";
 import PageShell from "@/components/layout/PageShell";
@@ -15,42 +18,52 @@ import {
   SelectItem,
 } from "@/components/ui/select";
 import { workoutLoadPresentation } from "@/lib/workoutLoadPresentation";
+import {presentRecentWorkoutFacts} from "@/lib/recentWorkoutFacts";
+import { SPORT_OPTIONS, sportLabel } from "@/lib/sportCatalog";
 import WorkoutLogWizard from "@/components/workout/WorkoutLogWizard";
 import { Loader2, Plus, Activity, ArrowRight, Upload } from "lucide-react";
 
 const PAGE_SIZE = 50;
 const SUMMARY_FIELDS = [
-  "id", "date", "sport", "duration_minutes", "distance_km", "avg_hr",
+  "id", "athlete_id", "date", "sport", "duration_minutes", "duration_seconds", "distance_km", "avg_hr",
   "session_trimp", "session_tss", "load_source",
 ];
 
-const SPORTS = [
-  { value: "all", label: "All sports" },
-  { value: "running", label: "Running" },
-  { value: "walking", label: "Walking" },
-  { value: "cycling", label: "Cycling" },
-  { value: "swimming", label: "Swimming" },
-  { value: "strength", label: "Strength" },
-  { value: "triathlon", label: "Triathlon" },
-  { value: "other", label: "Other" },
-];
+const SPORTS = [{ value: "all", label: "All sports" }, ...SPORT_OPTIONS];
 
 export default function Workouts() {
-  const { athlete, loading, error } = useAthlete();
+  const queryClient = useQueryClient();
+  const { accountId, athlete, loading, error, refetch } = useAthlete();
   const [sport, setSport] = useState("all");
   const [manualOpen, setManualOpen] = useState(false);
+  const [from,setFrom]=useState("");
+  const [to,setTo]=useState("");
+  const [search,setSearch]=useState("");
+  const dates=historyDateRange(from,to);
   const history = useInfiniteQuery({
-    queryKey: ["workout-history", athlete?.id, sport],
-    enabled: Boolean(athlete?.id),
+    queryKey: ["workout-history", accountId, athlete?.id, sport,from,to],
+    enabled: Boolean(accountId&&athlete?.id&&dates.valid),
     initialPageParam: 0,
     retry: false,
     queryFn: async ({ pageParam }) => {
-      const query = { athlete_id: athlete.id, ...(sport === "all" ? {} : { sport }) };
-      return await base44.entities.WorkoutSession.filter(query, "-date", PAGE_SIZE + 1, pageParam, SUMMARY_FIELDS);
+      const query = { athlete_id: athlete.id, ...(sport === "all" ? {} : { sport }),...(dates.range?{date:dates.range}:{}) };
+      const response = await base44.entities.WorkoutSession.filter(
+        query, "-date", PAGE_SIZE + 1, pageParam, SUMMARY_FIELDS,
+      );
+      const rows = Array.isArray(response) ? response : response?.data;
+      if (!Array.isArray(rows) || rows.length > PAGE_SIZE + 1 ||
+          rows.some(row => !row || typeof row.id!=="string"||!row.id ||
+            row.athlete_id !== athlete.id || (sport!=="all"&&row.sport!==sport)||!validHistoryDay(row.date)||(from&&row.date<from)||(to&&row.date>to)) ||
+          new Set(rows.map(row=>row.id)).size!==rows.length) {
+        throw new Error("Workout history could not be verified");
+      }
+      return rows;
     },
     getNextPageParam: (last, _pages, offset) => last.length > PAGE_SIZE ? offset + PAGE_SIZE : undefined,
   });
-  const workouts = history.data?.pages.flatMap(page => page.slice(0, PAGE_SIZE)) ?? [];
+  const merged=mergeHistoryPages(history.data?.pages,PAGE_SIZE);
+  const workouts=dates.valid?searchLoadedWorkouts(merged.rows,search):[];
+  const filtered=Boolean(search.trim()||from||to||sport!=="all");
 
   if (loading) {
     return (
@@ -76,7 +89,7 @@ export default function Workouts() {
                 We hit a snag loading your data. This is usually momentary, try again.
               </p>
               <div className="flex items-center justify-center gap-2">
-                <Button onClick={() => window.location.reload()}>Retry</Button>
+                <Button onClick={() => void refetch()}>Retry</Button>
                 <Button asChild variant="outline">
                   <Link to="/settings">Profile settings</Link>
                 </Button>
@@ -90,7 +103,7 @@ export default function Workouts() {
 
   if (!athlete) {
     return (
-      <PageShell title="Workouts" description="Your full session history">
+      <PageShell title="Workouts" description="Explore your saved sessions and sport-specific metrics">
         <div className="max-w-2xl mx-auto py-16 text-center text-muted-foreground">
           Create your athlete profile from the dashboard to start logging workouts.
           <div className="mt-4">
@@ -106,7 +119,7 @@ export default function Workouts() {
   return (
     <PageShell
       title="Workouts"
-      description="Your full session history"
+      description="Explore your saved sessions and sport-specific metrics"
       maxWidth="max-w-4xl"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -135,7 +148,18 @@ export default function Workouts() {
         </div>
       </div>
 
-      {history.isError && workouts.length === 0 ? (
+      <section aria-label="Find workouts" className="mb-4 space-y-3 rounded-lg border border-border bg-card p-3">
+        <div><label htmlFor="history-search" className="text-xs font-medium">Search loaded workouts by sport or date</label>
+          <Input id="history-search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="e.g. Run or 2026-11" maxLength={100}/></div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="min-w-0"><label htmlFor="history-from" className="text-xs font-medium">From</label><Input id="history-from" type="date" value={from} onChange={e=>setFrom(e.target.value)}/></div>
+          <div className="min-w-0"><label htmlFor="history-to" className="text-xs font-medium">To</label><Input id="history-to" type="date" value={to} onChange={e=>setTo(e.target.value)}/></div>
+        </div>
+        {filtered&&<Button variant="ghost" size="sm" onClick={()=>{setSearch("");setFrom("");setTo("");setSport("all");}}>Clear filters</Button>}
+        {search.trim()&&history.hasNextPage&&<p className="text-xs text-muted-foreground">Search covers loaded sessions only. Load more workouts or narrow the dates to find older sessions.</p>}
+      </section>
+      {merged.inconsistent&&<div role="alert" className="mb-3 rounded-lg border p-3 text-sm">History changed while loading. Showing only consistent pages. <Button size="sm" variant="outline" onClick={()=>void queryClient.resetQueries({queryKey:["workout-history",accountId,athlete.id,sport,from,to],exact:true})}>Reload history</Button></div>}
+      {!dates.valid?<p role="alert" className="text-sm text-muted-foreground">Choose a valid date range. The start must not be after the end.</p>:history.isError && workouts.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="pt-8 pb-8 text-center space-y-3">
             <p className="text-sm text-muted-foreground">Couldn't load your workout history. This is usually momentary.</p>
@@ -152,9 +176,9 @@ export default function Workouts() {
             <div className="mx-auto w-12 h-12 rounded-full bg-accent flex items-center justify-center">
               <Activity className="w-6 h-6 text-accent-foreground" />
             </div>
-            <h3 className="text-base font-heading font-semibold">{sport === "all" ? "No workouts yet" : "No workouts in this sport"}</h3>
+            <h3 className="text-base font-heading font-semibold">{filtered ? "No matching loaded workouts" : "No workouts yet"}</h3>
             <p className="text-sm text-muted-foreground">
-              Log a session manually or import a file to start building your history.
+              {filtered?"Change the filters or load more history if available.":"Log a session manually or import a file to start building your history."}
             </p>
             <div className="flex items-center justify-center gap-2 pt-1">
               <Button onClick={() => setManualOpen(true)} className="gap-1.5">
@@ -171,21 +195,22 @@ export default function Workouts() {
           <CardContent className="p-0">
             {workouts.map((workout) => {
               const load = workoutLoadPresentation(workout);
+              const facts=presentRecentWorkoutFacts(workout);
               return (
                 <Link
                   key={workout.id}
-                  to={`/workouts/${workout.id}`}
+                  to={`/workouts/${encodeURIComponent(workout.id)}`}
                   className="flex items-center justify-between gap-3 border-b border-border last:border-0 px-4 py-3 hover:bg-accent/50 focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium">
-                      {workout.date} · <Badge variant="secondary" className="capitalize">{workout.sport}</Badge>
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {workout.duration_minutes ? `${workout.duration_minutes} min` : ""}
-                      {workout.distance_km ? ` · ${workout.distance_km} km` : ""}
-                      {workout.avg_hr ? ` · ${workout.avg_hr} bpm avg` : ""}
-                    </p>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                      <Badge variant="secondary">{sportLabel(workout.sport)}</Badge>
+                      <span className="text-xs text-muted-foreground">{workout.date}</span>
+                    </div>
+                    <p className="text-sm tabular-nums">{facts.facts.join(" · ")||"Recorded details unavailable"}</p>
+                    {facts.rate&&<p className="text-xs text-muted-foreground" title={facts.rate.note}>
+                      {facts.rate.label}: <strong className="text-foreground tabular-nums">{facts.rate.value}</strong>
+                    </p>}
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="text-sm font-heading font-semibold">{load.amount}</p>
@@ -198,7 +223,7 @@ export default function Workouts() {
         </Card>
       )}
 
-      {history.hasNextPage && (
+      {dates.valid&&!merged.inconsistent&&history.hasNextPage && (
         <div className="mt-4 space-y-2 text-center">
           <Button variant="outline" onClick={() => history.fetchNextPage()} disabled={history.isFetchingNextPage}>
             {history.isFetchingNextPage ? "Loading…" : "Load more workouts"}
@@ -207,10 +232,11 @@ export default function Workouts() {
         </div>
       )}
       <WorkoutLogWizard
+        key={`${accountId}:${athlete.id}`}
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         athleteId={athlete.id}
-        onSaved={() => history.refetch()}
+        onSaved={() => {void invalidateAthleteTrainingViews(queryClient);}}
       />
     </PageShell>
   );

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { saveManualWorkout } from "@/services/manualWorkout";
+import { SPORT_OPTIONS } from "@/lib/sportCatalog";
 import {
   Dialog,
   DialogContent,
@@ -16,13 +17,7 @@ import { useToast } from "@/components/ui/use-toast";
 
 // Lightweight quick-entry so a brand-new beta tester with no connected device can
 // log a workout and immediately see the CTL/ATL/TSB engine respond.
-const SPORTS = [
-  { value: "running", label: "Run" },
-  { value: "walking", label: "Walking" },
-  { value: "cycling", label: "Bike" },
-  { value: "swimming", label: "Swim" },
-  { value: "triathlon", label: "Multisport" },
-];
+const SPORTS = SPORT_OPTIONS;
 
 function todayISO() {
   return new Date().toISOString().slice(0, 10);

@@ -1,7 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import { getAuthorizedAthlete, isRecordId } from '../../shared/ownership.ts';
 import { assertPaidPlan } from '../../shared/planGate.ts';
-import { claimRateLimit } from '../../shared/rateLimit.ts';
+import { claimAiAllowance } from '../../shared/aiGuard.ts';
 import { formatPaceFromMs } from '../../shared/vdot.ts';
 import { deriveRunningThresholdPace } from '../../shared/thresholdPace.ts';
 
@@ -67,11 +67,26 @@ Target event: ${event_type}
 
 Produce a structured ${taperDays}-day exponential taper plan (day 1 = ${taperDays} days out, day ${taperDays} = race day) appropriate to this event's distance, short track/middle-distance events taper fast with sharpening intensity, road races taper progressively, and ultra-endurance events use a longer, recovery-weighted taper, that progressively reduces training volume while retaining short high-intensity efforts to preserve blood plasma volume and neuromuscular sharpness. Also produce a race-day physiological execution strategy with specific heart rate and/or power caps mapped to this athlete's exact thresholds, including fueling/pacing guidance appropriate to the event's duration (e.g. carb intake per hour for ultras).`;
 
-    if (!claimRateLimit(`race-strategy:${user.id}`, 10, 60 * 60_000)) {
-      return Response.json({ error: 'Rate limit exceeded' }, { status: 429 });
+    // Durable per-athlete spend guard. Identity, ownership and entitlement are already
+    // verified above, so the model runs under the server role and the slot is recorded
+    // in the ledger before the call, shared across every worker.
+    const allowance = await claimAiAllowance(base44, {
+      action: 'generate_race_strategy',
+      athleteId: athlete.id,
+      userId: user.id,
+      requestKey: `race-strategy:${athlete.id}:${event_type}`,
+    });
+    if (!allowance.ok) {
+      return Response.json({ error: 'Rate limit exceeded', reason: allowance.reason }, { status: 429 });
+    }
+    if (allowance.duplicate) {
+      return Response.json({
+        error: 'A race strategy for this event was just generated. Try again in a minute.',
+        reason: 'duplicate',
+      }, { status: 409 });
     }
 
-    const result = await base44.integrations.Core.InvokeLLM({
+    const result = await base44.asServiceRole.integrations.Core.InvokeLLM({
       prompt,
       response_json_schema: {
         type: 'object',

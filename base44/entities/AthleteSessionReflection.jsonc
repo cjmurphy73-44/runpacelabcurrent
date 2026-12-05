@@ -1,0 +1,56 @@
+{
+  "name": "AthleteSessionReflection",
+  "type": "object",
+  "description": "Private athlete-entered post-workout perceived effort and optional note. Never automatically shared with coaches, AI, training plans or recovery scoring.",
+  "properties": {
+    "workout_id": {
+      "type": "string",
+      "description": "Exact owned WorkoutSession reference"
+    },
+    "athlete_id": {
+      "type": "string",
+      "description": "Exact athlete profile"
+    },
+    "user_id": {
+      "type": "string",
+      "description": "Authenticated owner of this reflection"
+    },
+    "perceived_effort": {
+      "type": "number",
+      "description": "Athlete-entered RPE 1 to 10, not a computed training-load metric"
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Optional private note, may contain sensitive personal observations"
+    }
+  },
+  "required": [
+    "workout_id",
+    "athlete_id",
+    "user_id",
+    "perceived_effort"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

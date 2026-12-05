@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { summarizeRecordingWindows } from "../../../base44/shared/recordingWindows.js";
 import { recordingIntervals } from "../recordingIntervals";
 
 function syntheticWorkout(count = 1201, distance = true) {
@@ -32,6 +33,23 @@ describe("verified time-based recording intervals", () => {
     const rows = recordingIntervals(workout);
     expect(rows[0].avgPowerWatts).toBe(0);
     expect(rows[1].avgPowerWatts).toBeNull();
+  });
+
+  it("uses observed distance time for pace and keeps channel coverage independent", () => {
+    const stream = syntheticWorkout(601).streams
+      .filter(point => point.time < 211 || point.time > 299)
+      .map(point => ({ ...point, heart_rate: null, power: 210 }));
+    const [interval] = summarizeRecordingWindows(stream);
+    expect(interval).toMatchObject({
+      durationSeconds: 600, distanceCoverage: 0.85, hrCoverage: 0, powerCoverage: 0.85,
+      distanceKm: 2.55, avgSpeedKmh: 18, avgHr: null, avgPowerWatts: 210,
+    });
+  });
+
+  it.each([null, 2])("rejects malformed or out-of-order sample times (%s)", time => {
+    const stream = syntheticWorkout(601).streams;
+    stream[4].time = time;
+    expect(summarizeRecordingWindows(stream)).toEqual([]);
   });
 
   it("rejects summary or sparse telemetry and unsupported windows", () => {

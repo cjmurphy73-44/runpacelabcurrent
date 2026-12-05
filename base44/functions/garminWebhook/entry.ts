@@ -9,6 +9,12 @@ import { assertSafeFileUrl } from '../../shared/urlGuard.ts';
 import { constantTimeEqual } from '../../shared/crypto.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
 import { automaticWorkoutInsightsEnabled, runPostWorkoutEvaluation } from '../../shared/postWorkoutAI.ts';
+import { archiveLongImportedRecording } from '../../shared/importedRecordingArchive.ts';
+import { MAX_STREAM_SAMPLES } from '../../shared/streamValidity.ts';
+import { isCompleteCorosFit } from '../../shared/corosRecordingArchive.ts';
+import { resolveSessionLoad } from '../../shared/loadModel.ts';
+import { readBoundedProviderFit } from '../../shared/providerFitDownload.ts';
+import { garminActivityId, isDuplicateGarminSession } from '../../shared/garminActivityIdentity.ts';
 
 function env(name) { try { return Deno.env.get(name) || ''; } catch { return ''; } }
 
@@ -57,6 +63,7 @@ Deno.serve(async (req) => {
 
     const activity = body.activity || body.workout || body;
     let summary = null, sourceFormat = 'webhook', fitStream = [], fitLaps = [];
+    let originalFitBytes = null;
     if (body.fit_file_url || activity.fit_file_url) {
       try {
         const fitUrl = body.fit_file_url || activity.fit_file_url;
@@ -66,7 +73,8 @@ Deno.serve(async (req) => {
         if (r.ok) {
           // Parse the full FIT (not just its summary) so the push carries a real
           // second-by-second stream — that is what makes true time-in-zone possible.
-          const parsed = parseFitWithLaps(new Uint8Array(await r.arrayBuffer()));
+          const downloaded = await readBoundedProviderFit(r);
+          const parsed = downloaded ? parseFitWithLaps(downloaded) : null;
           if (parsed) {
             summary = {
               ...parsed.summary,
@@ -76,6 +84,7 @@ Deno.serve(async (req) => {
             };
             fitStream = parsed.stream || [];
             fitLaps = parsed.laps || [];
+            if (isCompleteCorosFit(downloaded)) originalFitBytes = downloaded;
             sourceFormat = 'fit';
           }
         }
@@ -100,6 +109,7 @@ Deno.serve(async (req) => {
     if (new Date(date) > new Date(Date.now() + 24 * 3600 * 1000)) return Response.json({ error: 'date cannot be in the future' }, { status: 400 });
     const sport = VALID_SPORTS.includes(summary.sport) ? summary.sport : 'running';
     const distanceKm = summary.distance_km || 0;
+    const providerActivityId = garminActivityId(activity);
 
     // Native device telemetry wins: Garmin reports active kilocalories from its own
     // on-device model, and ambient temperature/humidity when the device measured them.
@@ -112,14 +122,18 @@ Deno.serve(async (req) => {
     if (!athlete) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
 
     // Idempotency (C-19): Garmin retries pushes.
-    const eventId = `garmin:${athleteId}:${date}:${sport}:${Math.round(durationMinutes * 100)}:${Math.round(distanceKm * 100)}`;
+    const eventId = providerActivityId ? `garmin:${athleteId}:${providerActivityId}`
+      : `garmin:${athleteId}:${date}:${sport}:${Math.round(durationMinutes * 100)}:${Math.round(distanceKm * 100)}`;
     try {
       const seen = await base44.asServiceRole.entities.WebhookEvent.filter({ event_id: eventId });
       if (seen.length > 0) return Response.json({ success: true, skipped: true, idempotent: true });
     } catch { /* fail open */ }
 
     const existing = await base44.asServiceRole.entities.WorkoutSession.filter({ athlete_id: athleteId, date });
-    if (existing.some((s) => s.sport === sport && Math.abs((s.duration_minutes||0) - durationMinutes) < 1 && Math.abs((s.distance_km||0) - distanceKm) < 0.1)) {
+    if (existing.some((s) => isDuplicateGarminSession(s, {
+      date, sport, duration_minutes: durationMinutes, distance_km: distanceKm,
+      source_provider: 'garmin', provider_activity_id: providerActivityId,
+    }))) {
       try { await base44.asServiceRole.entities.WebhookEvent.create({ event_id: eventId, provider: 'generic', athlete_id: athleteId, outcome: 'skipped_duplicate' }); } catch {}
       return Response.json({ success: true, skipped: true });
     }
@@ -143,6 +157,10 @@ Deno.serve(async (req) => {
       temperatureC,
       humidityPct,
     });
+    const sessionLoad = resolveSessionLoad({
+      stream: fitStream, durationSeconds: Math.round(durationMinutes * 60),
+      avgHr: summary.avg_hr, restHr, maxHr, sex: athlete.sex,
+    });
     const storedStream = fitStream.length > 0 && fitStream.length <= 3600
       ? fitStream.map((p) => ({ time: p.time, heart_rate: p.heart_rate, altitude: p.altitude, distance: p.distance, cadence: p.cadence, speed: p.speed }))
       : undefined;
@@ -150,6 +168,8 @@ Deno.serve(async (req) => {
     const session = await base44.asServiceRole.entities.WorkoutSession.create({
       athlete_id: athleteId,
       created_by_id: athlete.created_by_id,
+      source_provider: 'garmin',
+      provider_activity_id: providerActivityId || undefined,
       date,
       sport,
       duration_minutes: Math.round(durationMinutes * 100) / 100,
@@ -158,8 +178,9 @@ Deno.serve(async (req) => {
       avg_hr: summary.avg_hr || undefined,
       max_hr: summary.max_hr || undefined,
       source_format: sourceFormat,
-      session_trimp: summary.avg_hr ? calcTrimp(durationMinutes, summary.avg_hr, restHr, maxHr, athlete.sex) : 0,
-      load_source: summary.avg_hr ? 'summary' : 'none',
+      session_trimp: sessionLoad.session_trimp,
+      load_source: sessionLoad.load_source,
+      load_coverage_pct: sessionLoad.load_coverage_pct,
       zone_seconds: zoneResult.zone_seconds,
       zone_method: zoneResult.zone_method,
       zone_bounds_bpm: zoneResult.zone_bounds_bpm,
@@ -170,14 +191,34 @@ Deno.serve(async (req) => {
       laps: fitLaps.length > 0 ? fitLaps : undefined,
     });
 
+    const sampleCount = fitStream.length;
+    const recordingArchive = sampleCount > MAX_STREAM_SAMPLES && env('GARMIN_FIT_ARCHIVE_WRITES') !== 'enabled'
+      ? { state: 'unavailable', reason: 'provider_archive_disabled' }
+      : await archiveLongImportedRecording({
+      archive: base44.asServiceRole.entities.WorkoutOriginalRecording,
+      workoutStore: base44.asServiceRole.entities.WorkoutSession,
+    }, {
+      session, ownerUserId: athlete.created_by_id, format: 'fit',
+      bytes: originalFitBytes, sampleCount,
+    });
+    if (recordingArchive.state === 'unavailable') {
+      console.warn('Garmin original recording not durably archived:', recordingArchive.reason);
+    }
     try { await base44.asServiceRole.entities.WebhookEvent.create({ event_id: eventId, provider: 'generic', athlete_id: athleteId, workout_session_id: session.id, outcome: 'created' }); } catch {}
     try { await recomputeCTLATLTSB(base44, athleteId); } catch {}
     if (automaticWorkoutInsightsEnabled()) {
       waitUntil(runPostWorkoutEvaluation(base44, session.id, athleteId).catch(() => console.warn('Garmin workout insight failed')));
     }
-    if (connection) await base44.asServiceRole.entities.GarminConnection.update(connection.id, { last_sync_at: new Date().toISOString(), last_error: '' });
+    if (connection) await base44.asServiceRole.entities.GarminConnection.update(connection.id, {
+      last_sync_at: new Date().toISOString(),
+      last_error: recordingArchive.state === 'unavailable'
+        ? 'Workout saved, but the full original recording could not be archived.' : '',
+    });
 
-    return Response.json({ success: true, workout_session_id: session.id });
+    return Response.json({ success: true, workout_session_id: session.id,
+      original_recording_archive: recordingArchive.state,
+      original_recording_archive_reason: recordingArchive.reason,
+      outcome: recordingArchive.state === 'unavailable' ? 'saved_recording_incomplete' : 'completed' });
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });
   }

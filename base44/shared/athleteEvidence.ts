@@ -4,6 +4,7 @@
 const DAY_MS = 86_400_000;
 const MAX_DAYS = 90;
 const MIN_BASELINE_DAYS = 7;
+const BASELINE_WINDOW_DAYS = 28;
 const NUMERIC_FLOORS = { hrv: 2, resting_hr: 2, sleep_duration_hours: 0.5 };
 const RECOVERY_FIELDS = ['hrv', 'resting_hr', 'sleep_duration_hours'] as const;
 type RecoveryField = typeof RECOVERY_FIELDS[number];
@@ -101,30 +102,40 @@ export function evidenceAwareAthleteContext(
   if (options.recoveryUnavailable || !Array.isArray(recovery)) {
     for (const f of RECOVERY_FIELDS) recoveryReport[f] = { state: 'unavailable' };
   } else {
-    // Only prior dated readings establish a baseline; never include the
-    // observation being assessed. One sample per calendar day.
+    // Resolve each sensor independently. Identical readings on the same day
+    // count once. Competing values have no provider priority in this contract.
     const dated = recovery.filter(r => r && utcDay(r.date) !== null &&
-      utcDay(r.date)! >= now - MAX_DAYS * DAY_MS && utcDay(r.date)! <= now)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    const latest = dated.find(row => utcDay(row.date)! >= now - DAY_MS) ?? null;
+      utcDay(r.date)! >= now - MAX_DAYS * DAY_MS && utcDay(r.date)! <= now);
     for (const field of RECOVERY_FIELDS) {
-      const measured = recoveryValue(latest, field);
-      if (measured === null) {
+      const byDay = new Map<string, Set<number>>();
+      for (const row of dated) {
+        const value = recoveryValue(row, field);
+        if (value === null) continue;
+        const readings = byDay.get(row.date) ?? new Set<number>();
+        readings.add(value);
+        byDay.set(row.date, readings);
+      }
+      const days = [...byDay.keys()].sort().reverse();
+      const latest = days[0];
+      if (!latest || utcDay(latest)! < now - DAY_MS) {
         recoveryReport[field] = { state: 'missing_recent_measurement' };
         continue;
       }
-      const before = new Map<string, number>();
-      for (const row of dated) {
-        if (row.date >= latest.date || before.has(row.date)) continue;
-        const v = recoveryValue(row, field);
-        if (v !== null) before.set(row.date, v);
-        if (before.size >= 28) break;
+      const latestReadings = byDay.get(latest)!;
+      if (latestReadings.size !== 1) {
+        recoveryReport[field] = { state: 'conflicting_recent_measurements', observed_on: latest };
+        continue;
       }
-      const values = [...before.values()];
+      const [measured] = latestReadings;
+      const baselineDates = days.slice(1).filter(day => utcDay(day)! >= utcDay(latest)! - BASELINE_WINDOW_DAYS * DAY_MS);
+      const values = baselineDates.flatMap(day => {
+        const readings = byDay.get(day)!;
+        return readings.size === 1 ? [...readings] : [];
+      });
       const result = rateMetric(measured, values);
       if (!result) {
         recoveryReport[field] = { state: 'insufficient_personal_baseline', value: measured,
-          baseline_days: values.length, required_days: MIN_BASELINE_DAYS };
+          observed_on: latest, baseline_days: values.length, required_days: MIN_BASELINE_DAYS };
         continue;
       }
       const floor = NUMERIC_FLOORS[field];
@@ -132,7 +143,7 @@ export function evidenceAwareAthleteContext(
       const difference = measured - result.baseline;
       result.direction = Math.abs(difference) < result.threshold ? 'within_usual_variation'
         : difference > 0 ? 'above_recent_baseline' : 'below_recent_baseline';
-      recoveryReport[field] = { state: 'descriptive_only', observed_on: latest.date, ...result };
+      recoveryReport[field] = { state: 'descriptive_only', observed_on: latest, ...result, baseline_window_days: BASELINE_WINDOW_DAYS };
     }
   }
   const types = ['trimp', 'tss'] as const;

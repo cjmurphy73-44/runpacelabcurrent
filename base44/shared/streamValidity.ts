@@ -15,7 +15,7 @@ export function isUsableTelemetry(stream, durationSeconds) {
   let previous = -Infinity;
   for (const point of stream) {
     const time = Number(point?.time);
-    if (!Number.isFinite(time) || time <= previous) return false;
+    if (!Number.isFinite(time) || time < 0 || time <= previous) return false;
     previous = time;
   }
   const span = Number(stream[stream.length - 1].time) - Number(stream[0].time);
@@ -31,8 +31,10 @@ export function isUsableTelemetry(stream, durationSeconds) {
   // switch between HR and power mid-session; requiring 50% in one channel
   // incorrectly rejects a dense recording that the frontend correctly accepts.
   const measured = stream.filter((p) =>
-    (typeof p.heart_rate === 'number' && Number.isFinite(p.heart_rate) && p.heart_rate > 0) ||
-    (typeof p.power === 'number' && Number.isFinite(p.power) && p.power > 0)
+    (typeof p.heart_rate === 'number' && Number.isFinite(p.heart_rate) &&
+      p.heart_rate >= 30 && p.heart_rate <= 250) ||
+    (typeof p.power === 'number' && Number.isFinite(p.power) &&
+      p.power >= 0 && p.power <= 2500)
   ).length;
   return measured >= stream.length * 0.5;
 }

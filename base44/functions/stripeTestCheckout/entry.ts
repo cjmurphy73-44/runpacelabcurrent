@@ -8,16 +8,33 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import { stripeEnvironment, stripeSecret } from '../../shared/stripeEnvironment.ts';
 
-export default async function(req) {
+const reply = (body: unknown, status = 200) => Response.json(body, {
+  status, headers: { 'Cache-Control': 'private, no-store' },
+});
+
+export default async function(req: Request) {
+  if (req.method !== 'POST') return reply({ error: 'Method not allowed' }, 405);
   try {
     const base44 = createClientFromRequest(req);
     const user = await base44.auth.me().catch(() => null);
     if (!user) return Response.json({ error: "Authentication required to start test checkout." }, { status: 401 });
 
-    const { appId, apiKey, origin, test } = stripeEnvironment();
+    const { appId, apiKey, origin, test, webhookSecret } = stripeEnvironment();
     if (!test) return Response.json({ error: 'Test checkout is only available on private staging.' }, { status: 404 });
     const priceId = stripeSecret('STRIPE_TEST_PRO_PRICE_ID');
-    if (!apiKey || !priceId) return Response.json({ error: 'Test billing is not configured.' }, { status: 503 });
+    const checkoutConfigured = Boolean(apiKey && priceId);
+    const webhookConfigured = Boolean(webhookSecret);
+    const body = await req.json().catch(() => null);
+    if (body?.action === 'status') {
+      return reply({
+        available: checkoutConfigured && webhookConfigured,
+        checkout_configured: checkoutConfigured,
+        webhook_configured: webhookConfigured,
+      });
+    }
+    if (!apiKey || !priceId || !webhookConfigured) {
+      return reply({ error: 'Test billing requires a test API key, test price and webhook signing secret.' }, 503);
+    }
     const params = new URLSearchParams();
     params.append("ui_mode", "hosted");
     params.append("mode", "subscription");
@@ -47,12 +64,12 @@ export default async function(req) {
     });
     const data = await res.json();
     if (!res.ok) {
-      console.error("Stripe test checkout error", data?.error?.message);
-      return Response.json({ error: data?.error?.message || "Test checkout failed" }, { status: 502 });
+      console.error("Stripe test checkout rejected", res.status);
+      return reply({ error: "Test checkout failed" }, 502);
     }
-    return Response.json({ url: data.url, mode: "test" });
-  } catch (e) {
-    console.error("stripeTestCheckout", e.message);
-    return Response.json({ error: e.message }, { status: 500 });
+    return reply({ url: data.url, mode: "test" });
+  } catch {
+    console.error("stripeTestCheckout failed");
+    return reply({ error: "Test checkout could not be completed" }, 500);
   }
 }

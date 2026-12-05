@@ -1,3 +1,5 @@
+import { athleteRowsFromResponse } from './readScopedAthleteRows.ts';
+
 // base44/shared/ownership.ts
 // Shared ownership guard used by authed HTTP wrappers (recalculateCTLATLTSB,
 // postWorkoutAIEvaluation, and the new Core-migration functions). Caller owns the
@@ -23,8 +25,10 @@ export async function getOwnedAthlete(base44: any, userId: string) {
     const profile = await entities.AthleteProfile.get(verifiedId).catch(() => null);
     if (profile && (profile.created_by_id === userId || user?.role === 'admin')) return profile;
   }
-  const profiles = await entities.AthleteProfile.filter({ created_by_id: userId }, '-updated_date', 1);
-  return profiles.find((profile: any) => profile.created_by_id === userId) ?? null;
+  const response = await entities.AthleteProfile.filter({ created_by_id: userId }, '-updated_date', 1);
+  const profiles = athleteRowsFromResponse(response);
+  if (!profiles) throw new Error('athlete_profile_source_unavailable');
+  return profiles.find(profile => profile?.created_by_id === userId) ?? null;
 }
 
 // Only persisted ownership and reviewed assignments grant access. RLS cache

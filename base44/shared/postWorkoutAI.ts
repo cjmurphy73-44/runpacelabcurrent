@@ -5,7 +5,7 @@
 
 import { sendAthletePush } from './pushNotifications.ts';
 import { buildAthleteStateSummary } from './athleteState.ts';
-import { claimRateLimit } from './rateLimit.ts';
+import { claimAiAllowance } from './aiGuard.ts';
 import { env } from './oauth.ts';
 
 const MAX_LLM_ATTEMPTS = 2;
@@ -31,22 +31,30 @@ function buildPrompt(workout: any, stateSummary: any) {
   const stateBlock = stateSummary
     ? `\nDeterministic training state, computed in code. Use its provenance and gaps. Do not recompute or contradict it.\n${JSON.stringify(trainingState)}\n`
     : '';
-  const loadBasis = workout.load_source === 'stream'
-    ? `integrated from recorded heart-rate samples (${workout.load_coverage_pct ?? 'unknown'}% coverage)`
-    : workout.session_trimp > 0 ? 'estimated from the session average heart rate'
-    : 'heart-rate load unavailable';
+  const validHrCoverage = workout.load_source === 'stream' &&
+    typeof workout.load_coverage_pct === 'number' &&
+    Number.isFinite(workout.load_coverage_pct) && workout.load_coverage_pct >= 80 &&
+    workout.load_coverage_pct <= 100;
+  const loadBasis = validHrCoverage
+    ? `reported integrated heart-rate samples (${workout.load_coverage_pct}% HR coverage; original archival readback unverified)`
+    : workout.load_source === 'summary' && workout.session_trimp > 0
+      ? 'estimated from session-average heart rate, not measured time in zone'
+      : 'heart-rate load evidence unavailable';
+  const recorded = (v: unknown, unit: string) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? `${v} ${unit}` : 'not recorded';
   return `Analyze this workout session:
       Sport: ${workout.sport}
-      Duration: ${workout.duration_minutes} mins
-      Distance: ${workout.distance_km} km
-      Avg HR: ${workout.avg_hr} bpm
-      Max HR: ${workout.max_hr} bpm
-      TRIMP: ${workout.session_trimp}
+      Duration: ${recorded(workout.duration_minutes, 'min')}
+      Distance: ${recorded(workout.distance_km, 'km')}
+      Avg HR: ${recorded(workout.avg_hr, 'bpm')}
+      Max HR: ${recorded(workout.max_hr, 'bpm')}
+      TRIMP: ${recorded(workout.session_trimp, 'TRIMP')}
       Load provenance: ${loadBasis}
+      Measurement rules: A provider summary is not a recorded HR-zone distribution. Cycling power-only files cannot establish HR intensity. A stored original-file SHA or provider ID does not prove archival readback. Do not invent heart-rate zones, exact physiological effects, race readiness, or training prescriptions where verified evidence is missing.
       ${stateBlock}
       Provide a JSON object with:
-      - "intensity": one of "easy" | "moderate" | "hard" | "very_hard" (the dominant physiological intensity of the session)
-      - "feedback": 2-3 concise coaching takeaways and training guidance as a single string paragraph
+      - "intensity": one of "easy" | "moderate" | "hard" | "very_hard". This is a tentative session-description category, not verified physiological intensity; when measurements cannot support intensity, say so explicitly in feedback.
+      - "feedback": 2-3 concise evidence-bound observations and what data to verify next; no automatic coaching prescription or diagnosis.
       - "highlights": array of 2-4 short bullet strings of the key insights.`;
 }
 
@@ -103,7 +111,14 @@ async function evaluateWorkout(base44: any, workout_id: string, athlete_id: stri
   if (existing?.status === 'complete' && existing.feedback) {
     return { success: true, feedback: existing, evaluation: null };
   }
-  if (!claimRateLimit(`post-workout-ai:${athlete_id}`, 8, 10 * 60_000)) {
+  // Durable per-athlete cap, shared across workers. A completed evaluation is already
+  // reused above, so this only bounds genuinely new model runs.
+  const allowance = await claimAiAllowance(base44, {
+    action: 'post_workout_evaluation',
+    athleteId: athlete_id,
+    userId: workout.created_by_id ?? null,
+  });
+  if (!allowance.ok) {
     throw Object.assign(new Error('Too many new insight requests. Try again in a few minutes.'), { status: 429 });
   }
 
@@ -122,7 +137,13 @@ async function evaluateWorkout(base44: any, workout_id: string, athlete_id: stri
     data = {
       feedback: aiEvaluation.feedback.trim(),
       status: 'complete',
-      intensity: EVAL_SCHEMA.properties.intensity.enum.includes(aiEvaluation.intensity) ? aiEvaluation.intensity : 'moderate',
+      // Unknown HR quality is not evidence of physiological intensity.
+      // Do not silently assign a moderate intensity on missing coverage.
+      ...(workout.load_source === 'stream' &&
+          typeof workout.load_coverage_pct === 'number' &&
+          workout.load_coverage_pct >= 80 && workout.load_coverage_pct <= 100 &&
+          EVAL_SCHEMA.properties.intensity.enum.includes(aiEvaluation.intensity)
+          ? { intensity: aiEvaluation.intensity } : {}),
       highlights: Array.isArray(aiEvaluation.highlights) ? aiEvaluation.highlights.filter(h => typeof h === 'string').slice(0, 4) : [],
     };
   } catch (evalErr: any) {
@@ -130,7 +151,6 @@ async function evaluateWorkout(base44: any, workout_id: string, athlete_id: stri
     data = {
       feedback: "The AI coach couldn't analyse this session this time. Tap retry to try again.",
       status: 'failed',
-      intensity: 'moderate',
       highlights: [] as string[],
     };
   }

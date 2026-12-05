@@ -19,10 +19,18 @@ export default function DataCommandCenter({ athleteId }) {
 
   const handleReset = async () => {
     setResetting(true);
-    await base44.functions.invoke("resetAthleteData", { athlete_id: athleteId });
-    await reload();
-    setMessage("All workout, plan, and biometric data has been purged.");
-    setResetting(false);
+    try {
+      const response = await base44.functions.invoke("resetAthleteData", {
+        athlete_id: athleteId, confirmation: "DELETE MY TRAINING DATA",
+      });
+      if (response?.data?.success !== true) throw new Error("Reset was not fully confirmed.");
+      await reload();
+      setMessage("Training data reset successfully.");
+    } catch {
+      setMessage("Reset failed or was partial. Review your saved training records before retrying.");
+    } finally {
+      setResetting(false);
+    }
   };
 
   const handleRefresh = async () => {

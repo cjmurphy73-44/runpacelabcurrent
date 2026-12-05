@@ -1,47 +1,43 @@
 import React from "react";
-import { Activity, Gauge } from "lucide-react";
+import {Activity,Gauge,ChevronDown} from "lucide-react";
 
-function greeting() {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 18) return "Good afternoon";
-  return "Good evening";
+function greeting(){
+ const hour=new Date().getHours();
+ return hour<12?"Good morning":hour<18?"Good afternoon":"Good evening";
 }
+const valid=n=>typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<=10000;
 
-export default function DashboardGreeting({ athlete }) {
-  const name = athlete?.first_name;
-  const tsb = athlete?.current_tsb;
-  const ctl = athlete?.current_ctl;
-  const today = new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
-
-  return (
-    <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-      <div>
-        <p className="text-xs text-muted-foreground">{today}</p>
-        <h1 className="text-2xl sm:text-3xl font-heading font-bold tracking-tight">
-          {greeting()}{name ? `, ${name}` : ""}
-        </h1>
-      </div>
-      {(ctl != null || tsb != null) && (
-        <div className="flex items-center gap-5 text-sm">
-          {ctl != null && !isNaN(ctl) && (
-            <div className="flex items-center gap-1.5">
-              <Activity className="w-4 h-4 text-primary" />
-              <span className="text-muted-foreground">Fitness</span>
-              <span className="font-mono font-semibold tabular-nums">{Math.round(ctl)}</span>
-            </div>
-          )}
-          {tsb != null && !isNaN(tsb) && (
-            <div className="flex items-center gap-1.5">
-              <Gauge className="w-4 h-4 text-primary" />
-              <span className="text-muted-foreground">Form</span>
-              <span className={`font-mono font-semibold tabular-nums ${tsb >= 0 ? "text-success" : "text-warning"}`}>
-                {tsb >= 0 ? "+" : ""}{Math.round(tsb)}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
+export default function DashboardGreeting({athlete}){
+ const name=typeof athlete?.first_name==="string"?athlete.first_name.trim():"";
+ const ctl=athlete?.current_ctl;
+ const tsb=athlete?.current_tsb;
+ const showModel=valid(ctl)||valid(tsb);
+ return <header className="min-w-0 space-y-2 pb-0 sm:space-y-3">
+  <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted-foreground">
+    {new Date().toLocaleDateString(undefined,{weekday:"long",day:"numeric",month:"long"})}
+  </p>
+  <h1 className="max-w-full break-words font-heading text-[clamp(1.6rem,5vw,2.45rem)] font-bold leading-[1.14] tracking-[-0.045em]">
+    {greeting()}{name?`, ${name}`:""}
+  </h1>
+  {showModel&&<details className="group max-w-full pt-1">
+    <summary className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2">
+      <Activity className="h-3.5 w-3.5 text-primary" aria-hidden="true"/>
+      Training load context
+      <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true"/>
+    </summary>
+    <div className="mt-2 flex flex-wrap items-center gap-2" aria-label="Modelled training load, not a direct fitness or recovery measurement">
+      {valid(ctl)&&<div className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs">
+       <Activity className="h-3.5 w-3.5 text-primary" aria-hidden="true"/>
+       <span className="text-muted-foreground">Chronic load</span>
+       <strong className="font-mono tabular-nums">{Math.round(ctl)}</strong>
+      </div>}
+      {valid(tsb)&&<div className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs">
+       <Gauge className="h-3.5 w-3.5 text-primary" aria-hidden="true"/>
+       <span className="text-muted-foreground">Training balance</span>
+       <strong className="font-mono tabular-nums">{tsb>=0?"+":""}{Math.round(tsb)}</strong>
+      </div>}
+      <p className="w-full text-xs leading-relaxed text-muted-foreground">Modelled load, not measured fitness or readiness.</p>
     </div>
-  );
+  </details>}
+ </header>;
 }

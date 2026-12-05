@@ -141,12 +141,11 @@ describe('Provider-agnostic independence proof (in-memory adapter)', () => {
     expect(generic.summary).toContain('Memory coach');
   });
 
-  it('integrations: LLM, file upload, email, signed url, extraction', async () => {
+  it('integrations: no client-callable LLM, file upload, email, signed url, extraction', async () => {
     const { integrationsService } = createMemoryServices();
-    const text = await integrationsService.invokeLLM({ prompt: 'hi' });
-    expect(text).toBe('memory-llm-response');
-    const structured = await integrationsService.invokeLLM({ prompt: 'hi', response_json_schema: { type: 'object' } });
-    expect(structured.result).toBe('memory-llm-structured-response');
+    // AI spend is not reachable from the client adapter: it must go through a backend
+    // function that enforces entitlement and the durable per-athlete ledger.
+    expect((integrationsService as any).invokeLLM).toBeUndefined();
 
     const up = await integrationsService.uploadPublicFile(new Blob(['x']));
     expect(up.file_url).toMatch(/^memory:\/\//);

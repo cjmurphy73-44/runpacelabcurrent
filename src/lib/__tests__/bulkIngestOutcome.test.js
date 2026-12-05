@@ -30,6 +30,13 @@ describe("bulk import outcome", () => {
     expect(result.created).toBe(0);
   });
 
+  it("does not treat a malformed success count as a confirmed save", () => {
+    expect(summarizeBulkIngestResponse({
+      success: true, created_count: "3", workout_session_id: "saved-1",
+      saved_workouts: [{ id: "saved-1" }],
+    })).toMatchObject({ created: 0, failures: [{ file_name: "Batch" }] });
+  });
+
   it("requires a saved-workout receipt before offering a detail link", () => {
     expect(summarizeBulkIngestResponse()).toMatchObject({ failures: [{ file_name: "Batch" }] });
     expect(summarizeBulkIngestResponse({ created_count: 1, workout_session_id: "../calendar" })).not.toHaveProperty("workoutId");

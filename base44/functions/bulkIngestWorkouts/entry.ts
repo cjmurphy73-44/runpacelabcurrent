@@ -1,17 +1,20 @@
+import { readBoundedRequestBody } from '../../shared/boundedRequestBody.ts';
+import { handleWorkoutOriginalRecording } from '../../shared/workoutOriginalRecording.ts';
+import { MAX_PRIVATE_RECORDING_BYTES } from '../../shared/privateRecordingArchive.ts';
+import { writeBulkWorkoutReceipts } from '../../shared/bulkWorkoutReceipts.ts';
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import fitParser from 'npm:fit-file-parser';
 import { TelemetryParser } from '../../shared/telemetryParser.ts';
-import { assertSafeFileUrl } from '../../shared/urlGuard.ts';
+import { bindAthleteUpload, resolveStoredFileUrl } from '../../shared/privateFiles.ts';
 import { assertOwnsAthlete } from '../../shared/ownership.ts';
 import { reportError } from '../../shared/errorReport.ts';
 import { resolveSessionLoad } from '../../shared/loadModel.ts';
+import { computeDecouplingAndEF, computeNgpSeries } from '../../shared/physiology.ts';
 import { inlineWorkoutStream } from '../../shared/streamValidity.ts';
 import { parseCsv, parseTcx } from '../../shared/workoutParsers.ts';
-import { VALID_WORKOUT_SPORTS as VALID_SPORTS } from '../../shared/workoutSports.ts';
+import { VALID_WORKOUT_SPORTS as VALID_SPORTS, normalizeSport } from '../../shared/workoutSports.ts';
 
 const GARMIN_EPOCH_OFFSET_SEC = 631065600; // seconds between Unix epoch and FIT/Garmin epoch (1989-12-31)
-const WARMUP_SECONDS = 300;
-const MIN_DECOUPLING_DURATION_MIN = 45;
 
 function calcTrimp(durationMin, avgHr, restHr, maxHr, sex) {
   if (!durationMin || !avgHr || !maxHr || maxHr <= restHr) return 0;
@@ -26,72 +29,9 @@ function calcTrimp(durationMin, avgHr, restHr, maxHr, sex) {
 // Returns null when the column is missing/unrecognized so callers can fall back to the user-selected sport.
 function normalizeSportValue(raw) {
   if (!raw) return null;
-  const s = String(raw).trim().toLowerCase();
+  const s = String(raw).trim();
   if (!s) return null;
-  if (/walk/.test(s)) return 'walking';
-  if (/run/.test(s)) return 'running';
-  if (/(bike|cycl|ride|mtb)/.test(s)) return 'cycling';
-  if (/swim/.test(s)) return 'swimming';
-  if (/tri(athlon)?/.test(s)) return 'triathlon';
-  if (/(strength|gym|weight|workout|hiit|core)/.test(s)) return 'strength';
-  if (/(walk|hike|row|ski|elliptical|yoga|other)/.test(s)) return 'other';
-  return 'other';
-}
-
-function gradeCostFactor(grade) {
-  const s = Math.max(-0.45, Math.min(0.45, grade));
-  const cf = 1 + 19 * s + 50.4 * s * s - 128.2 * s * s * s;
-  return Math.max(0.5, Math.min(3, cf));
-}
-
-function computeNgpSeries(stream) {
-  const series = [];
-  for (let i = 1; i < stream.length; i++) {
-    const prev = stream[i - 1];
-    const cur = stream[i];
-    const dTime = cur.time - prev.time;
-    const dDist = (cur.distance ?? null) !== null && (prev.distance ?? null) !== null ? cur.distance - prev.distance : null;
-    if (!dTime || dTime <= 0 || dDist === null || dDist <= 0) continue;
-    const speed = cur.speed ?? (dDist / dTime);
-    const dAlt = (cur.altitude ?? null) !== null && (prev.altitude ?? null) !== null ? cur.altitude - prev.altitude : 0;
-    const grade = dDist > 0 ? dAlt / dDist : 0;
-    const ngp = speed * gradeCostFactor(grade);
-    series.push({ time: cur.time, ngp, hr: cur.heart_rate ?? null });
-  }
-  return series;
-}
-
-function average(values) {
-  const valid = values.filter((v) => typeof v === 'number' && !isNaN(v));
-  if (valid.length === 0) return null;
-  return valid.reduce((s, v) => s + v, 0) / valid.length;
-}
-
-function computeDecouplingAndEF(ngpSeries, durationMinutes, avgHrFallback) {
-  const overallEF = (() => {
-    const avgNgp = average(ngpSeries.map((p) => p.ngp));
-    const avgHr = average(ngpSeries.map((p) => p.hr)) ?? avgHrFallback;
-    if (!avgNgp || !avgHr) return null;
-    return Math.round((avgNgp / avgHr) * 10000) / 10000;
-  })();
-
-  if (durationMinutes < MIN_DECOUPLING_DURATION_MIN) {
-    return { aerobic_decoupling: null, efficiency_factor: overallEF, avg_ngp: average(ngpSeries.map((p) => p.ngp)) };
-  }
-
-  const active = ngpSeries.filter((p) => p.time > WARMUP_SECONDS && p.hr);
-  if (active.length < 10) {
-    return { aerobic_decoupling: null, efficiency_factor: overallEF, avg_ngp: average(ngpSeries.map((p) => p.ngp)) };
-  }
-
-  const mid = Math.floor(active.length / 2);
-  const half1 = active.slice(0, mid);
-  const half2 = active.slice(mid);
-  const ef1 = average(half1.map((p) => p.ngp)) / average(half1.map((p) => p.hr));
-  const ef2 = average(half2.map((p) => p.ngp)) / average(half2.map((p) => p.hr));
-  const decoupling = ef1 ? Math.round(((ef1 - ef2) / ef1) * 10000) / 100 : null;
-
-  return { aerobic_decoupling: decoupling, efficiency_factor: overallEF, avg_ngp: average(ngpSeries.map((p) => p.ngp)) };
+  return normalizeSport(s);
 }
 
 function calcRTSS(durationSeconds, avgNgp, ftPaceMs) {
@@ -266,8 +206,28 @@ Deno.serve(async (req) => {
     const user = await base44.auth.me().catch(() => null);
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const body = await req.json().catch(() => ({}));
-    const { athlete_id, files, summaries, default_date } = body;
+    const contentType = req.headers.get('Content-Type') ?? '';
+    const multipart = contentType.toLowerCase().startsWith('multipart/form-data');
+    let uploadedFile: File | null = null;
+    let body;
+    if (multipart) {
+      const bytes = await readBoundedRequestBody(req, MAX_PRIVATE_RECORDING_BYTES + 8192);
+      if (!bytes) return Response.json({ error: 'Workout files must be 2 MiB or smaller.' }, { status: 413 });
+      const form = await new Response(bytes, { headers: { 'Content-Type': contentType } }).formData().catch(() => null);
+      const file = form?.get('file');
+      if (form?.getAll('file').length !== 1 || !(file instanceof File) || !file.size ||
+          file.name.length > 255 || !/\.(fit|tcx|csv)$/i.test(file.name)) {
+        return Response.json({ error: 'Choose one FIT, TCX or CSV workout file.' }, { status: 400 });
+      }
+      if (file.size > MAX_PRIVATE_RECORDING_BYTES) {
+        return Response.json({ error: 'Workout files must be 2 MiB or smaller.' }, { status: 413 });
+      }
+      uploadedFile = file;
+      body = { athlete_id: form.get('athlete_id'), files: [{ file_name: file.name, sport: form.get('sport') }] };
+    } else {
+      body = await req.json().catch(() => ({}));
+    }
+    const { athlete_id, files, summaries, default_date } = body ?? {};
 
     // Explicit parameter validation — return a structured 400 naming the exact missing/malformed
     // field instead of a generic rejection, and log it server-side so the failure is traceable.
@@ -284,8 +244,9 @@ Deno.serve(async (req) => {
     // Validate every raw-file entry's shape up front (the summaries path is validated per-row below).
     if (Array.isArray(files)) {
       for (const f of files) {
-        if (!f || typeof f.file_url !== 'string' || typeof f.file_name !== 'string') {
-          const details = { files: 'each file requires string `file_url` and string `file_name` (optional `sport`)', received: f ?? null };
+        const hasRef = typeof f?.file_uri === 'string' || typeof f?.file_url === 'string';
+        if (!f || (!uploadedFile && !hasRef) || typeof f.file_name !== 'string') {
+          const details = { files: 'each file requires string `file_uri` and string `file_name` (optional `sport`)' };
           console.warn('bulkIngestWorkouts: invalid file entry', details);
           return Response.json({ error: 'Invalid parameters', details }, { status: 400 });
         }
@@ -359,17 +320,32 @@ Deno.serve(async (req) => {
 
     for (const f of (Array.isArray(files) ? files : [])) {
       try {
-        const { file_url, file_name, sport } = f;
-        if (!file_url || !file_name) {
-          errors.push({ file_name: file_name || 'unknown', error: 'file_url and file_name are required' });
+        const { file_uri, file_url, file_name, sport } = f;
+        const storedRef = file_uri || file_url;
+        if ((!uploadedFile && !storedRef) || !file_name) {
+          errors.push({ file_name: file_name || 'unknown', error: 'file_uri and file_name are required' });
           continue;
         }
-        const urlCheck = assertSafeFileUrl(file_url);
-        if (!urlCheck.ok) {
-          errors.push({ file_name, error: 'file_url not allowed' });
+        // Private uploads are bound to this athlete before the file is read, so another
+        // athlete's recording reference is rejected rather than parsed into this log.
+        if (!uploadedFile && file_uri) {
+          const binding = await bindAthleteUpload(base44, {
+            athleteId: athlete_id,
+            fileUri: file_uri,
+            kind: 'workout_file',
+            userId: user.id,
+          });
+          if (!binding.ok) {
+            errors.push({ file_name, error: binding.reason || 'Upload not allowed' });
+            continue;
+          }
+        }
+        const resolved = uploadedFile ? null : await resolveStoredFileUrl(base44, storedRef);
+        if (resolved && !resolved.ok) {
+          errors.push({ file_name, error: 'Uploaded file could not be accessed' });
           continue;
         }
-        const fileRes = await fetch(file_url);
+        const fileRes = uploadedFile ? new Response(uploadedFile) : await fetch(resolved.url);
         if (!fileRes.ok) {
           errors.push({ file_name, error: 'Could not fetch file' });
           continue;
@@ -417,7 +393,7 @@ Deno.serve(async (req) => {
               avg_hr: row.avg_hr || undefined,
               max_hr: row.max_hr || undefined,
               source_format: sourceFormat,
-              raw_file_url: file_url,
+              raw_file_url: storedRef,
               session_trimp: sessionTrimp,
               load_source: row.avg_hr ? 'summary' : 'none',
             };
@@ -508,7 +484,7 @@ Deno.serve(async (req) => {
           avg_power: parsed.avg_power || undefined,
           avg_cadence: parsed.avg_cadence || undefined,
           source_format: sourceFormat,
-          raw_file_url: file_url,
+          raw_file_url: storedRef,
           session_trimp: sessionTrimp,
           session_tss: sessionTss,
           load_source: loadSource,
@@ -547,7 +523,7 @@ Deno.serve(async (req) => {
       if (TelemetryParser.isDuplicate(savedByDate, session.date, session.sport, session.duration_minutes, session.distance_km, session.recording_started_at)) {
         errors.push({ file_name: fileName, error: `Skipped duplicate workout on ${session.date}` });
       } else {
-        sessionsToCreate.push(session);
+        sessionsToCreate.push({ session, fileName });
       }
     }
 
@@ -566,20 +542,14 @@ Deno.serve(async (req) => {
     }
 
     const createdSessions = [];
+    const seenIds = new Set<string>();
     for (let i = 0; i < sessionsToCreate.length; i += 500) {
-      const batch = sessionsToCreate.slice(i, i + 500);
-      try {
-        const created = await base44.entities.WorkoutSession.bulkCreate(batch);
-        createdSessions.push(...created);
-      } catch {
-        // The service may have persisted some rows before the response failed.
-        for (const { date } of batch) {
-          errors.push({
-            file_name: date,
-            error: 'Workout could not be confirmed. Check Workouts before retrying.',
-          });
-        }
-      }
+      const result = await writeBulkWorkoutReceipts(
+        sessionsToCreate.slice(i, i + 500), athlete_id,
+        batch => base44.entities.WorkoutSession.bulkCreate(batch), seenIds,
+      );
+      createdSessions.push(...result.saved);
+      errors.push(...result.uncertain);
     }
 
     if (createdSessions.length === 0) {
@@ -594,6 +564,23 @@ Deno.serve(async (req) => {
       });
     }
 
+    if (uploadedFile && createdSessions.length === 1 && /\.(fit|tcx)$/i.test(uploadedFile.name)) {
+      const saved = createdSessions[0];
+      if (saved.summary_only) {
+        const form = new FormData();
+        form.set('action', 'save');
+        form.set('workout_id', saved.id);
+        form.set('file', uploadedFile);
+        const result = await handleWorkoutOriginalRecording(base44, new Request(req.url, { method: 'POST', body: form })).catch(() => null);
+        const attachment = await result?.json().catch(() => null);
+        if (result?.ok && attachment?.status === 'verified' && attachment.workout?.id === saved.id) {
+          saved.summary_only = false;
+        } else {
+          errors.push({ file_name: uploadedFile.name, error: 'Workout saved. Open it to attach and verify the original recording.' });
+        }
+      }
+    }
+
     // The import page refreshes training load once after all its upload batches finish.
     const duplicate_count = errors.filter((e) => /^Skipped duplicate workout/.test(e.error || '')).length;
     const failed_count = errors.length - duplicate_count;
@@ -606,6 +593,7 @@ Deno.serve(async (req) => {
       errorCount: failed_count,
       created_count: createdSessions.length,
       ...(createdSessions.length === 1 ? { workout_session_id: createdSessions[0]?.id } : {}),
+      saved_workouts: createdSessions.slice(0, 20),
       duplicate_count,
       failed_count,
       affected_dates: [...new Set(createdSessions.map((s) => s.date))],

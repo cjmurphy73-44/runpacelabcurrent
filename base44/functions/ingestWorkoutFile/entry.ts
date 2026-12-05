@@ -6,13 +6,14 @@ import { cyclingNormalization, buildAthleteStateSummary } from '../../shared/ath
 import { reconcileStreams, recomputePhysiology, dominantFileType } from '../../shared/streamReconcile.ts';
 import { resolveTimeInZone } from '../../shared/hrZones.ts';
 import { resolveActiveCalories } from '../../shared/calories.ts';
-import { assertSafeFileUrl } from '../../shared/urlGuard.ts';
+import { bindAthleteUpload, resolveStoredFileUrl } from '../../shared/privateFiles.ts';
 import { assertOwnsAthlete } from '../../shared/ownership.ts';
 import { reportError } from '../../shared/errorReport.ts';
 import { checkImportAllowance } from '../../shared/importLimit.ts';
 import { isWorkoutSport } from '../../shared/workoutSports.ts';
 import { inlineWorkoutStream } from '../../shared/streamValidity.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
+import { archiveLongImportedRecording } from '../../shared/importedRecordingArchive.ts';
 
 Deno.serve(async (req) => {
   const base44 = createClientFromRequest(req);
@@ -20,9 +21,9 @@ Deno.serve(async (req) => {
     const user = await base44.auth.me().catch(() => null);
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const { athlete_id, file_url, file_name, sport, date } = await req.json();
-    if (!athlete_id || !file_url || !file_name || !date) {
-      return Response.json({ error: 'athlete_id, file_url, file_name and date are required' }, { status: 400 });
+    const { athlete_id, file_uri, file_url, file_name, sport, date } = await req.json();
+    if (!athlete_id || (!file_uri && !file_url) || !file_name || !date) {
+      return Response.json({ error: 'athlete_id, file_uri, file_name and date are required' }, { status: 400 });
     }
     if (sport && !isWorkoutSport(sport)) {
       return Response.json({ error: 'Invalid workout sport' }, { status: 400 });
@@ -31,28 +32,47 @@ Deno.serve(async (req) => {
       return Response.json({ error: 'date cannot be in the future' }, { status: 400 });
     }
 
-    const urlCheck = assertSafeFileUrl(file_url);
-    if (!urlCheck.ok) return Response.json({ error: 'file_url not allowed' }, { status: 400 });
-
     // Free-tier daily import cap, enforced server-side (paid plans and admins are uncapped).
     if (!(await assertOwnsAthlete(base44, user, athlete_id))) return Response.json({ error: 'Not your athlete profile' }, { status: 403 });
+
+    // Recordings are private athlete data. A private upload reference is bound to this
+    // athlete on first use and rejected if it already belongs to someone else; a legacy
+    // https URL is still accepted for records created before uploads moved to private
+    // storage, and both are resolved to a short-lived fetch URL here.
+    if (file_uri) {
+      const binding = await bindAthleteUpload(base44, {
+        athleteId: athlete_id,
+        fileUri: file_uri,
+        kind: 'workout_file',
+        userId: user.id,
+      });
+      if (!binding.ok) return Response.json({ error: binding.reason || 'Upload not allowed' }, { status: 403 });
+    }
+    const storedRef = file_uri || file_url;
+    const resolved = await resolveStoredFileUrl(base44, storedRef);
+    if (!resolved.ok) return Response.json({ error: 'Uploaded file could not be accessed' }, { status: 400 });
+
     const allowance = await checkImportAllowance(base44, user, athlete_id);
     if (!allowance.ok) {
       return Response.json({ error: `Free plan limit reached: ${allowance.limit} file imports per day. Upgrade to Pro for unlimited imports.`, code: 'import_limit_reached' }, { status: 429 });
     }
 
-    const fileRes = await fetch(file_url);
+    const fileRes = await fetch(resolved.url);
     if (!fileRes.ok) return Response.json({ error: 'Could not fetch uploaded file' }, { status: 400 });
 
     const lowerName = file_name.toLowerCase();
     let parsedResult = null;
+    let originalBytes = null;
     let fileType = 'csv';
     if (lowerName.endsWith('.fit')) {
       fileType = 'fit';
-      parsedResult = parseFitWithLaps(new Uint8Array(await fileRes.arrayBuffer()));
+      originalBytes = new Uint8Array(await fileRes.arrayBuffer());
+      parsedResult = parseFitWithLaps(originalBytes);
     } else if (lowerName.endsWith('.tcx')) {
       fileType = 'tcx';
-      parsedResult = parseTcx(await fileRes.text());
+      const originalText = await fileRes.text();
+      originalBytes = new TextEncoder().encode(originalText);
+      parsedResult = parseTcx(originalText);
     } else if (lowerName.endsWith('.csv')) {
       fileType = 'csv';
       const text = await fileRes.text();
@@ -93,7 +113,7 @@ Deno.serve(async (req) => {
             avg_hr: row.avg_hr || undefined,
             max_hr: row.max_hr || undefined,
             source_format: 'csv',
-            raw_file_url: file_url,
+            raw_file_url: storedRef,
             session_trimp: sessionTrimp,
           };
         });
@@ -118,6 +138,11 @@ Deno.serve(async (req) => {
     }
 
     if (!parsedResult) return Response.json({ error: 'Could not parse any telemetry from file' }, { status: 400 });
+    // One uploaded file must represent one workout. Do not bind an immutable
+    // original containing multiple activities to a single workout identity.
+    if (parsedResult.identity?.activityCount > 1) {
+      return Response.json({ error: 'This file contains multiple activities. Export or import individual workouts separately.' }, { status: 422 });
+    }
     const { summary: parsed, stream, laps: parsedLaps } = parsedResult;
 
     const durationMinutes = parsed.duration_minutes || 0;
@@ -139,11 +164,17 @@ Deno.serve(async (req) => {
     // Reconciliation unifies the streams/laps under strict priority, then ONLY the derived
     // physiology (EF/decoupling) is refreshed — load (TRIMP/TSS/CTL/ATL) is never re-added.
     const existingSessions = await base44.entities.WorkoutSession.filter({ athlete_id, date });
-    const match = existingSessions.find((s) =>
+    const matchingSessions = existingSessions.filter((s) =>
       s.sport === sessionSport &&
       Math.abs((s.duration_minutes || 0) - durationMinutes) < 1 &&
       Math.abs((s.distance_km || 0) - distanceKm) < 0.1
     );
+    // Ambiguous same-day, same-distance sessions must never silently receive
+    // another workout's file or immutable original recording.
+    if (matchingSessions.length > 1) {
+      return Response.json({ error: 'More than one workout matches this file. Open the intended workout and attach its original recording directly.' }, { status: 409 });
+    }
+    const match = matchingSessions[0];
 
     if (match) {
       const nowIso = new Date().toISOString();
@@ -152,7 +183,7 @@ Deno.serve(async (req) => {
       await base44.entities.WorkoutAsset.create({
         session_id: match.id,
         athlete_id,
-        file_url,
+        file_url: storedRef,
         file_name,
         file_type: fileType,
         source_priority: SOURCE_PRIORITY[fileType],
@@ -166,11 +197,14 @@ Deno.serve(async (req) => {
       const assetPayloads = [];
       for (const a of allAssets) {
         // The file we just parsed is already in memory — avoid fetching/parsing it again.
-        if (a.file_url === file_url) {
+        if (a.file_url === storedRef) {
           assetPayloads.push({ fileType: a.file_type, stream, laps: parsedLaps || [] });
           continue;
         }
-        const reparsed = await parseAssetFile(fetch, a);
+        // Assets store a private reference, so resolve it to a short-lived URL first.
+        const assetUrl = await resolveStoredFileUrl(base44, a.file_url);
+        if (!assetUrl.ok) continue;
+        const reparsed = await parseAssetFile(fetch, { ...a, file_url: assetUrl.url });
         if (reparsed) assetPayloads.push(reparsed);
       }
 
@@ -233,6 +267,21 @@ Deno.serve(async (req) => {
       if (!match.distance_km && ms?.distance_km) update.distance_km = ms.distance_km;
 
       const updatedSession = await base44.entities.WorkoutSession.update(match.id, update);
+      // The same immutable archive path also serves a second FIT/TCX file
+      // attached to a uniquely matched, previously incomplete workout.
+      let recordingArchive = { state: 'not_required', reason: 'original_already_present_or_inline' };
+      if (!match.original_recording_sha256 && stream.length > 3600) {
+        recordingArchive = await archiveLongImportedRecording({
+          archive: base44.asServiceRole.entities.WorkoutOriginalRecording,
+          workoutStore: base44.asServiceRole.entities.WorkoutSession,
+        }, {
+          session: match, ownerUserId: user.id, format: fileType,
+          bytes: originalBytes, sampleCount: stream.length,
+        });
+        if (recordingArchive.state === 'verified' && updatedSession) {
+          updatedSession.original_recording_sha256 = recordingArchive.original_recording_sha256;
+        }
+      }
 
       // ZERO-DELTA LOAD GUARD: deliberately do NOT invoke calculateDailyTRIMP or
       // recalculateCTLATLTSB — the session's training load was already counted on the
@@ -240,6 +289,8 @@ Deno.serve(async (req) => {
       return Response.json({
         success: true, attached: true, workout_session_id: match.id, workout_session: updatedSession,
         duration_minutes: match.duration_minutes, session_tss: match.session_tss,
+        original_recording_archive: recordingArchive.state,
+        original_recording_archive_reason: recordingArchive.reason,
       });
     }
 
@@ -328,7 +379,7 @@ Deno.serve(async (req) => {
       avg_power: parsed.avg_power || undefined,
       avg_cadence: parsed.avg_cadence || undefined,
       source_format: fileType,
-      raw_file_url: file_url,
+      raw_file_url: storedRef,
       session_trimp: sessionTrimp,
       session_tss: sessionTss,
       load_source: loadSource,
@@ -343,13 +394,27 @@ Deno.serve(async (req) => {
       streams: inlineWorkoutStream(stream),
     });
 
-    // The session already carries raw_file_url. A later attachment or load
-    // refresh can recover independently if the downstream operation failed.
+    // Long FIT/TCX imports cannot fit in WorkoutSession.streams. Preserve their
+    // original bytes in the existing private checksum-verified archive when
+    // eligible; an archive failure never masquerades as a complete stream.
+    const recordingArchive = await archiveLongImportedRecording({
+      archive: base44.asServiceRole.entities.WorkoutOriginalRecording,
+      workoutStore: base44.asServiceRole.entities.WorkoutSession,
+    }, {
+      session, ownerUserId: user.id, format: fileType,
+      bytes: originalBytes, sampleCount: stream.length,
+    });
+    if (recordingArchive.state === 'verified') {
+      session.original_recording_sha256 = recordingArchive.original_recording_sha256;
+    }
+
+    // The session also carries raw_file_url. An asset can be refetched if the
+    // private archive was unavailable, without inflating recording coverage.
     const [asset, load] = await Promise.allSettled([
       base44.entities.WorkoutAsset.create({
         session_id: session.id,
         athlete_id,
-        file_url,
+        file_url: storedRef,
         file_name,
         file_type: fileType,
         source_priority: SOURCE_PRIORITY[fileType],
@@ -367,6 +432,8 @@ Deno.serve(async (req) => {
       success: true, workout_session: session, workout_session_id: session.id,
       duration_minutes: session.duration_minutes, session_tss: session.session_tss,
       attached: false, athlete_state_summary: stateSummary,
+      original_recording_archive: recordingArchive.state,
+      original_recording_archive_reason: recordingArchive.reason,
       asset_registered: asset.status === 'fulfilled' && Boolean(asset.value?.id),
       training_load_refreshed: load.status === 'fulfilled' && load.value.success,
     });

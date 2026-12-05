@@ -1,11 +1,15 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { shouldRefreshAthleteHome } from "@/lib/athleteHomeFreshness";
+import { invalidateAthleteTrainingViews } from "@/lib/invalidateAthleteTrainingViews";
 import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { loadActiveSchedule } from "@/services/activeSchedule";
 import moment from "moment";
 import OnboardingFlow from "@/components/dashboard/OnboardingFlow";
-import { ensureProfileLinked } from "@/lib/profileLinkage";
+import { resolveHomeAthleteProfile } from "@/lib/resolveHomeAthleteProfile";
 import FitnessStats from "@/components/dashboard/FitnessStats";
+import FitnessSourceNotice from "@/components/dashboard/FitnessSourceNotice";
 import RecentWorkouts from "@/components/dashboard/RecentWorkouts";
 import CoachMessageFeed from "@/components/dashboard/CoachMessageFeed";
 import WeeklySummary from "@/components/dashboard/WeeklySummary";
@@ -18,6 +22,7 @@ import AutonomicStressCard from "@/components/dashboard/AutonomicStressCard";
 import SleepEnergyCard from "@/components/dashboard/SleepEnergyCard";
 import HolisticFactorsLog from "@/components/dashboard/HolisticFactorsLog";
 import TodaySessionCard from "@/components/dashboard/TodaySessionCard";
+import HomeTrainingWeek from "@/components/dashboard/HomeTrainingWeek";
 import WeeklyVolumeLine from "@/components/dashboard/WeeklyVolumeLine";
 import DashboardGreeting from "@/components/dashboard/DashboardGreeting";
 
@@ -45,77 +50,111 @@ import PhysiologyStrip from "@/components/dashboard/PhysiologyStrip";
 import WearableSyncBar from "@/components/dashboard/WearableSyncBar";
 import AnomalyAlertBanner from "@/components/dashboard/AnomalyAlertBanner";
 import AISynthesisCard from "@/components/dashboard/AISynthesisCard";
-import { Sun, TrendingUp, Activity, MessageCircle, HeartPulse, ArrowRight, Plus, Upload, LogIn } from "lucide-react";
+import { TrendingUp, Activity, MessageCircle, HeartPulse, ArrowRight, Plus, Upload, LogIn } from "lucide-react";
 
 export default function Home() {
+  const { user, redirectToLogin } = useAuth();
+  return <AthleteHome key={user?.id ?? "signed-out"} user={user} redirectToLogin={redirectToLogin} />;
+}
+
+function AthleteHome({ user, redirectToLogin }) {
+  const queryClient = useQueryClient();
+  const lastDataSuccess = useRef(Date.now());
+  const homeRefreshBusy = useRef(false);
+  const [refreshingBackground, setRefreshingBackground] = useState(false);
   const [loading, setLoading] = useState(true);
   const [athlete, setAthlete] = useState(null);
-  const [profileExists, setProfileExists] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [workouts, setWorkouts] = useState([]);
+  const [workouts, setWorkouts] = useState(null);
   const [refreshIssue, setRefreshIssue] = useState(false);
   const [messages, setMessages] = useState([]);
   const [loadTimelineWorkouts, setLoadTimelineWorkouts] = useState([]);
   const [schedule, setSchedule] = useState(null);
   const [manualOpen, setManualOpen] = useState(false);
 
-  const trackWorkoutIngested = () => {
-    try { base44.analytics.track({ eventName: "workout_ingested" }); } catch {}
-  };
   const { isGeek } = useUIPreferences();
-  const { user, redirectToLogin } = useAuth();
 
   const loadAthleteData = useCallback(async (athleteId, initialProfile) => {
-    const [freshAthlete, recentWorkouts, [messageResult, planResult]] = await Promise.all([
-      initialProfile ?? base44.entities.AthleteProfile.get(athleteId),
-      base44.entities.WorkoutSession.filter({ athlete_id: athleteId }, "-date", 60, 0, [
-        "id", "date", "sport", "duration_minutes", "distance_km", "avg_hr", "session_trimp", "session_tss", "load_source",
-      ]),
+    const [freshAthlete, [workoutsResult, messageResult, planResult]] = await Promise.all([
+      initialProfile ?? resolveHomeAthleteProfile(base44.entities.AthleteProfile,user).then(result=>{
+        if(!result.profile||result.profile.id!==athleteId)
+          throw new Error("Existing athlete profile could not be reconciled");
+        return result.profile;
+      }),
       Promise.allSettled([
+        base44.entities.WorkoutSession.filter({ athlete_id: athleteId }, "-date", 60, 0, [
+          "id", "athlete_id", "date", "sport", "duration_minutes", "duration_seconds", "distance_km", "avg_hr", "session_trimp", "session_tss", "load_source",
+        ]),
         base44.entities.CoachMessage.filter({ athlete_id: athleteId }, "-created_date", 10),
         loadActiveSchedule(athleteId, moment().format("YYYY-MM-DD"), moment().add(7, "days").format("YYYY-MM-DD")),
       ]),
     ]);
     setAthlete(freshAthlete);
-    setWorkouts(recentWorkouts.slice(0, 5));
-    if (messageResult.status === "fulfilled") setMessages(messageResult.value);
-    setRefreshIssue(messageResult.status === "rejected" || planResult.status === "rejected");
-    setLoadTimelineWorkouts(recentWorkouts);
+    const workoutResponse = workoutsResult.status === "fulfilled" ? workoutsResult.value : null;
+    const recentWorkouts = Array.isArray(workoutResponse) ? workoutResponse : workoutResponse?.data;
+    const historyAvailable = Array.isArray(recentWorkouts) &&
+      recentWorkouts.every(workout => workout?.athlete_id === athleteId);
+    if (historyAvailable) {
+      setWorkouts(recentWorkouts.slice(0, 5));
+      setLoadTimelineWorkouts(recentWorkouts);
+    }
+    const messageResponse = messageResult.status === "fulfilled" ? messageResult.value : null;
+    const coachMessages = Array.isArray(messageResponse) ? messageResponse : messageResponse?.data;
+    const coachingAvailable = Array.isArray(coachMessages) &&
+      coachMessages.every(message => message?.athlete_id === athleteId);
+    setMessages(coachingAvailable ? coachMessages : []);
+    setRefreshIssue(!historyAvailable || !coachingAvailable || planResult.status === "rejected");
     setSchedule(planResult.status === "fulfilled" ? planResult.value : null);
-  }, []);
+    if (historyAvailable) lastDataSuccess.current = Date.now();
+    return historyAvailable;
+  }, [user]);
 
   const refreshDashboard = useCallback(async (athleteId) => {
     try {
-      await loadAthleteData(athleteId);
+      const refreshed = await loadAthleteData(athleteId);
+      await invalidateAthleteTrainingViews(queryClient);
+      return refreshed;
     } catch {
       setRefreshIssue(true);
+      return false;
     }
-  }, [loadAthleteData]);
+  }, [loadAthleteData,queryClient]);
+
+  useEffect(() => {
+    if (!athlete?.id || !user?.id) return;
+    let mounted = true;
+    const refreshOnReturn = async () => {
+      if (!shouldRefreshAthleteHome({now:Date.now(),lastSuccess:lastDataSuccess.current,
+        visible:document.visibilityState === "visible",online:navigator.onLine !== false,
+        inFlight:homeRefreshBusy.current})) return;
+      homeRefreshBusy.current = true;
+      if(mounted)setRefreshingBackground(true);
+      try { await refreshDashboard(athlete.id); }
+      finally {homeRefreshBusy.current = false;if(mounted)setRefreshingBackground(false);}
+    };
+    const interval = window.setInterval(()=>{void refreshOnReturn();},60_000);
+    const focus = () => {void refreshOnReturn();};
+    window.addEventListener("focus",focus);
+    document.addEventListener("visibilitychange",focus);
+    return () => {mounted=false;window.clearInterval(interval);
+      window.removeEventListener("focus",focus);
+      document.removeEventListener("visibilitychange",focus);};
+  }, [athlete?.id,user?.id,refreshDashboard]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         if (!user) return; // signed-out, show the sign-in prompt below
-        // Prefer the server-verified profile, then look up profiles owned by this user.
-        let profile = null;
-        const linkedId = user.data?.verified_athlete_profile_id ?? user.verified_athlete_profile_id;
-        if (linkedId) {
-          try {
-            profile = await base44.entities.AthleteProfile.get(linkedId);
-          } catch (err) {
-            console.warn("Linked athlete_profile_id not resolvable:", err);
-            profile = null;
-          }
+        const resolved = await resolveHomeAthleteProfile(base44.entities.AthleteProfile,user);
+        if(cancelled)return;
+        if(!resolved.profile && !resolved.canBeginOnboarding){
+          setLoadError(true);
+          return;
         }
-        if (!profile) {
-          const profiles = await base44.entities.AthleteProfile.filter({ created_by_id: user.id }, "-updated_date", 50);
-          if (cancelled) return;
-          profile = profiles[0];
-        }
-        if (profile) {
-          setProfileExists(true);
-          await ensureProfileLinked(user, profile);
+        if (resolved.profile) {
+          const profile=resolved.profile;
+          setAthlete(profile);
           await loadAthleteData(profile.id, profile);
         }
         // No profile found is NOT an error, it means onboarding is required.
@@ -189,43 +228,27 @@ export default function Home() {
         </div>
       );
     }
-    if (profileExists) {
-      // A profile exists but failed to load (transient RLS/network error). Show a retry
-      // instead of the onboarding wall, the wall would let the user create a duplicate.
-      return (
-        <div className="py-8 max-w-md mx-auto">
-          <Card className="border-dashed text-center">
-            <CardContent className="pt-8 pb-8 space-y-4">
-              <div className="mx-auto w-12 h-12 rounded-full bg-accent flex items-center justify-center">
-                <Activity className="w-6 h-6 text-accent-foreground" />
-              </div>
-              <h2 className="text-lg font-heading font-semibold">Couldn't load your profile</h2>
-              <p className="text-sm text-muted-foreground">Your athlete profile exists but the dashboard hit a snag loading it. This is usually a momentary blip, try again.</p>
-              <Button onClick={() => window.location.reload()}>Retry</Button>
-            </CardContent>
-          </Card>
-        </div>
-      );
-    }
     return (
       <div className="py-8">
-        <OnboardingFlow onCreated={(profile) => { setProfileExists(true); setAthlete(profile); refreshDashboard(profile.id); }} />
+        <OnboardingFlow onCreated={(profile) => { setAthlete(profile); refreshDashboard(profile.id); }} />
       </div>
     );
   }
 
-  const isEmpty = workouts.length === 0;
+  const isEmpty = workouts?.length === 0;
 
   return (
     <FitnessProvider athleteId={athlete.id}>
       <PageShell maxWidth="max-w-7xl">
+        <FitnessSourceNotice />
+        {refreshingBackground && <p role="status" className="mb-2 text-xs text-muted-foreground">Checking for newly synced training…</p>}
         {refreshIssue && (
           <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
             Some dashboard data could not be refreshed.
             <Button size="sm" variant="outline" onClick={() => refreshDashboard(athlete.id)}>Retry refresh</Button>
           </div>
         )}
-        {isEmpty && !schedule?.plan ? (
+        {isEmpty && schedule !== null && !schedule?.plan ? (
           <section className="space-y-6">
             <FirstDataPanel
               athlete={athlete}
@@ -235,22 +258,12 @@ export default function Home() {
           </section>
         ) : (
           <>
+          <div className="space-y-4 sm:space-y-5">
           <DashboardGreeting athlete={athlete} />
-          <div className="space-y-6">
-        <AnomalyAlertBanner />
-        <section className="space-y-3">
-          <SectionHeading title="Today" icon={Sun} action={
-            <Link to="/recovery" className="inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline">
-              Recovery <ArrowRight className="h-4 w-4 text-primary" aria-hidden="true" />
-            </Link>
-          } />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          <section className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <WidgetBoundary name="Today's session"><TodaySessionCard athlete={athlete} schedule={schedule} /></WidgetBoundary>
-            <WidgetBoundary name="Readiness estimate"><ReadinessScoreCard /></WidgetBoundary>
-          </div>
-          <WidgetBoundary name="Wearable sync"><WearableSyncBar onSynced={() => refreshDashboard(athlete.id)} /></WidgetBoundary>
-        </section>
-
+            <WidgetBoundary name="Readiness score"><ReadinessScoreCard /></WidgetBoundary>
+          </section>
         <section className="space-y-3">
           <SectionHeading
             title="Recent workouts"
@@ -266,28 +279,38 @@ export default function Home() {
               </div>
             }
           />
-          <WidgetBoundary name="Recent workouts"><RecentWorkouts workouts={workouts} /></WidgetBoundary>
+          <WidgetBoundary name="Recent workouts"><RecentWorkouts workouts={workouts ?? []} /></WidgetBoundary>
         </section>
 
-        <section className="space-y-3">
-          <WidgetBoundary name="Recorded training evidence"><AthleteEvidencePanel athlete={athlete} /></WidgetBoundary>
-        </section>
+          <section>
+            <WidgetBoundary name="Training week"><HomeTrainingWeek schedule={schedule} /></WidgetBoundary>
+          </section>
+          <section>
+            <WidgetBoundary name="Wearable sync"><WearableSyncBar onSynced={() => refreshDashboard(athlete.id)} /></WidgetBoundary>
+          </section>
+          <AnomalyAlertBanner />
 
         <section className="space-y-3">
-          <SectionHeading title="Coaching" icon={MessageCircle} action={
+          <WidgetBoundary name="Recorded training evidence"><AthleteEvidencePanel athlete={athlete} savedWorkouts={loadTimelineWorkouts} /></WidgetBoundary>
+        </section>
+
+        <CollapsibleSection title="Coaching"
+          subtitle="Briefing and next steps, when you want them"
+          icon={MessageCircle} defaultOpen={false}>
+          <div className="flex justify-end">
             <Link to="/coach" className="inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline">
               Open coach <ArrowRight className="h-4 w-4 text-primary" aria-hidden="true" />
             </Link>
-          } />
+          </div>
           <WidgetBoundary name="Coach briefing"><CoachBriefing athlete={athlete} /></WidgetBoundary>
-        </section>
+        </CollapsibleSection>
 
         {/* 4, Coach notes (collapsible) */}
         <CollapsibleSection
           title="Coach notes"
-          subtitle="Recorded observations and historical coach messages"
+          subtitle="Historical observations and messages"
           icon={MessageCircle}
-          deep
+          defaultOpen={false}
         >
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <WidgetBoundary name="Coach advice"><CoachAdvice /></WidgetBoundary>
@@ -328,7 +351,7 @@ export default function Home() {
           <WidgetBoundary name="Physiology strip"><PhysiologyStrip athlete={athlete} /></WidgetBoundary>
           <WidgetBoundary name="Calibration meter"><CalibrationMeter athlete={athlete} athleteId={athlete.id} /></WidgetBoundary>
           <WidgetBoundary name="AI synthesis"><AISynthesisCard athleteId={athlete.id} /></WidgetBoundary>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
             <WidgetBoundary name="Sleep & energy"><SleepEnergyCard /></WidgetBoundary>
             <WidgetBoundary name="Autonomic stress"><AutonomicStressCard /></WidgetBoundary>
           </div>
@@ -368,10 +391,11 @@ export default function Home() {
         )}
       </PageShell>
       <WorkoutLogWizard
+        key={`${user?.id}:${athlete.id}`}
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         athleteId={athlete.id}
-        onSaved={() => { trackWorkoutIngested(); refreshDashboard(athlete.id); }}
+        onSaved={() => { void refreshDashboard(athlete.id); }}
       />
     </FitnessProvider>
   );

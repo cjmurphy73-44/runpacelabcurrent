@@ -9,7 +9,7 @@
 
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import { assertPaidPlan } from '../../shared/planGate.ts';
-import { claimRateLimit } from '../../shared/rateLimit.ts';
+import { claimAiAllowance } from '../../shared/aiGuard.ts';
 import { detectAnomalies } from '../../shared/anomalyDetect.ts';
 import { reportError } from '../../shared/errorReport.ts';
 
@@ -53,11 +53,6 @@ export default async function(req) {
     const { ok } = await assertPaidPlan(base44, user);
     if (!ok) return Response.json({ gated: true, error: 'Pro plan required for AI synthesis' });
 
-    // Per-worker rate limit: 20 synthesis calls per user per day.
-    if (!claimRateLimit(`synth:${user.id}`, 20, 24 * 3600 * 1000)) {
-      return Response.json({ rateLimited: true, error: 'Daily AI synthesis limit reached' });
-    }
-
     const body = await req.json().catch(() => ({}));
     const athleteId = body.athlete_id;
     if (!athleteId) return Response.json({ error: 'athlete_id required' }, { status: 400 });
@@ -66,6 +61,20 @@ export default async function(req) {
     if (!athlete) return Response.json({ error: 'Athlete not found' }, { status: 404 });
     if (athlete.created_by_id !== user.id && user.role !== 'admin') {
       return Response.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    // Durable per-athlete guard, keyed to the athlete + calendar day so re-rendering
+    // the card or retrying a failed request reuses the day's synthesis instead of
+    // paying for another model run. Returned as a 200 flag so the hook can render
+    // the existing state rather than an error.
+    const allowance = await claimAiAllowance(base44, {
+      action: 'synthesize_exceptions',
+      athleteId: athleteId,
+      userId: user.id,
+      requestKey: `synth:${athleteId}:${new Date().toISOString().slice(0, 10)}`,
+    });
+    if (!allowance.ok) {
+      return Response.json({ rateLimited: true, error: 'Daily AI synthesis limit reached' });
     }
 
     const [metrics, workouts, labs] = await Promise.all([
@@ -81,13 +90,33 @@ export default async function(req) {
       return Response.json({ anomalies: [], synthesisText: '', confidence: 'low', asOf: new Date().toISOString(), empty: true });
     }
 
+    // A repeat render or retry for the same day must not pay for a second generation:
+    // replay the text the first call produced instead of blanking the card.
+    if (allowance.duplicate) {
+      const [prior] = await base44.asServiceRole.entities.AiUsageEvent.filter(
+        { athlete_id: athleteId, action: 'synthesize_exceptions', request_key: `synth:${athleteId}:${new Date().toISOString().slice(0, 10)}` },
+        '-occurred_at',
+        1,
+      );
+      if (prior?.result_summary) {
+        return Response.json({
+          anomalies,
+          synthesisText: prior.result_summary,
+          confidence: anomalies.length ? 'medium' : 'high',
+          asOf: new Date().toISOString(),
+          duplicate: true,
+        });
+      }
+      return Response.json({ rateLimited: true, duplicate: true, error: 'Today’s synthesis was already generated.' });
+    }
+
     const summary = buildSummary(metrics[0], workouts, labs, anomalies);
     const prompt = `You are an elite endurance-coaching intelligence. Given the reconciled daily telemetry summary below, write ONE concise daily synthesis (2-3 sentences, second person, plain language) that surfaces the single dominant exception or trend and gives one actionable cue for today. Use only the data provided; do not invent numbers. If everything is stable, say so briefly.\n\n${summary}`;
 
     let synthesisText = '';
     let confidence = anomalies.length ? 'medium' : 'high';
     try {
-      const res = await base44.integrations.Core.InvokeLLM({
+      const res = await base44.asServiceRole.integrations.Core.InvokeLLM({
         prompt,
         response_json_schema: SYNTHESIS_SCHEMA,
       });
@@ -108,6 +137,12 @@ export default async function(req) {
         synthesisText = 'Your recovery and load signals are within stable ranges, keep the routine and watch for any sharp change tomorrow.';
         confidence = 'high';
       }
+    }
+
+    // Cache the text on this slot so a duplicate request later today replays it for free.
+    if (allowance.eventId && synthesisText) {
+      await base44.asServiceRole.entities.AiUsageEvent.update(allowance.eventId, { result_summary: synthesisText })
+        .catch((e) => console.warn('synthesizeExceptions ledger cache failed:', e?.message));
     }
 
     return Response.json({ anomalies, synthesisText, confidence, asOf: new Date().toISOString() });

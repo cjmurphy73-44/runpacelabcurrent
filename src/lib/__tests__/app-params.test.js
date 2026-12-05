@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAppParams } from '../app-params';
 
 const productionAppId = '6a504ebe6a5a6d1be058226c';
+
+// The hosted Base44 test runner injects an app target. Reset it explicitly
+// before each test so unconfigured/bootstrap scenarios actually run unconfigured.
+beforeEach(() => {
+  for (const name of ['VITE_BASE44_APP_ID', 'VITE_APP_ID', 'VITE_BASE44_APP_BASE_URL', 'VITE_APP_BASE_URL']) {
+    vi.stubEnv(name, '');
+  }
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();

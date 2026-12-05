@@ -12,54 +12,36 @@ import { BackendFunctionGateway } from '../../contracts/gateway';
 import { AuthService } from '../../contracts/auth';
 import { IntegrationsService, ConnectorGateway } from '../../contracts/integrations';
 
+function verifiedEntityRows(response: any, entityName: string, filters: Record<string,any> = {}) {
+  const rows=Array.isArray(response)?response:response?.data;
+  if(!Array.isArray(rows))throw new Error(`${entityName} source response unavailable`);
+  // The provider enforces RLS, but also reject foreign or malformed rows
+  // defensively. Never treat a failed owner-scoped query as empty history.
+  for(const row of rows){
+    if(!row || typeof row!=='object')throw new Error(`${entityName} source row unavailable`);
+    for(const [key,expected] of Object.entries(filters)){
+      if(expected !== null && typeof expected!=='object' && row[key]!==expected)
+        throw new Error(`${entityName} filtered response inconsistent`);
+    }
+  }
+  return rows;
+}
 function createEntityRepo(entityName: string) {
   const entity = base44.entities[entityName];
   return {
     async list(filters = {}) {
-      if (!entity) return [];
-      // SDK list(sort, limit) does NOT accept a filter object — passing one would
-      // be silently treated as the sort arg. Fetch all (up to the default page)
-      // and filter client-side to honour the contract's list(filters) shape.
-      const res = await entity.list();
-      let items = (res as any)?.data || res || [];
-      if (filters && Object.keys(filters).length > 0 && items.length > 0) {
-        items = items.filter(item => Object.entries(filters).every(([key, val]) => item[key] === val));
-      }
-      return items;
+      if (!entity) throw new Error(`${entityName} source unavailable`);
+      // A default-sized list is not an exhaustive filtered history. Delegate
+      // filtered reads to the server instead of locally filtering one page.
+      if(filters && Object.keys(filters).length>0)
+        return this.filter(filters);
+      return verifiedEntityRows(await entity.list(),entityName);
     },
     async filter(filters = {}, sort?: string, limit?: number) {
-      if (!entity) return [];
-      if (typeof entity.filter === 'function') {
-        try {
-          const res = await entity.filter(filters, sort, limit);
-          return (res as any)?.data || res || [];
-        } catch (err) {
-          console.warn(`Native entity.filter failed for ${entityName}, falling back to list:`, err);
-        }
-      }
-      // Fallback to list if entity doesn't have native filter method or it threw.
-      // SDK list() takes no filter arg; fetch all then filter/sort client-side.
-      const res = await entity.list();
-      let items = (res as any)?.data || res || [];
-      // Client-side filtering if entity.list ignores filters
-      if (filters && Object.keys(filters).length > 0 && items.length > 0) {
-        items = items.filter(item => {
-          return Object.entries(filters).every(([key, val]) => item[key] === val);
-        });
-      }
-      if (sort && typeof sort === 'string' && items.length > 0) {
-        const desc = sort.startsWith('-');
-        const field = desc ? sort.slice(1) : sort;
-        items = [...items].sort((a, b) => {
-          if (a[field] < b[field]) return desc ? 1 : -1;
-          if (a[field] > b[field]) return desc ? -1 : 1;
-          return 0;
-        });
-      }
-      if (typeof limit === 'number' && limit > 0) {
-        items = items.slice(0, limit);
-      }
-      return items;
+      if (!entity || typeof entity.filter!=='function')
+        throw new Error(`${entityName} filtered source unavailable`);
+      const response=await entity.filter(filters,sort,limit);
+      return verifiedEntityRows(response,entityName,filters);
     },
     async get(id: string) {
       if (!entity) return null;
@@ -238,13 +220,9 @@ export const base44AuthService: AuthService = {
   }
 };
 
+// No invokeLLM here by design: a client-callable model call bypasses entitlement and
+// rate limits. AI work goes through the protected backend functions instead.
 export const base44IntegrationsService: IntegrationsService = {
-  async invokeLLM(payload) {
-    if ((base44.integrations?.Core as any)?.InvokeLLM) {
-      return (base44.integrations.Core as any).InvokeLLM(payload as any);
-    }
-    throw new Error('InvokeLLM not available');
-  },
   async uploadPublicFile(file, options) {
     if ((base44.integrations?.Core as any)?.UploadPublicFile) {
       return (base44.integrations.Core as any).UploadPublicFile(file, options);

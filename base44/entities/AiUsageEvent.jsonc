@@ -1,0 +1,71 @@
+{
+  "name": "AiUsageEvent",
+  "type": "object",
+  "description": "Durable per-athlete ledger of AI model invocations. Written by base44/shared/aiGuard.ts immediately before a Core InvokeLLM call runs, so quotas and duplicate-submit protection survive worker restarts and are shared across every worker. Service-role only: no client path reads or writes it.",
+  "properties": {
+    "athlete_id": {
+      "type": "string",
+      "description": "References AthleteProfile.id the spend is attributed to"
+    },
+    "user_id": {
+      "type": "string",
+      "description": "References User.id that requested the work, when the call came from a signed-in session"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "generate_race_strategy",
+        "request_microadjustment",
+        "synthesize_exceptions",
+        "auto_replan",
+        "parse_workout_screenshot",
+        "parse_recovery_screenshot",
+        "ai_deep_dive",
+        "coach_briefing",
+        "generate_training_plan",
+        "post_workout_evaluation"
+      ],
+      "description": "Which AI capability consumed the slot"
+    },
+    "request_key": {
+      "type": "string",
+      "description": "Optional idempotency key. A repeat request carrying the same key inside the action's dedupe window is treated as already handled instead of spending credits again."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the slot was claimed, ISO 8601"
+    },
+    "result_summary": {
+      "type": "string",
+      "description": "For synthesis actions only: the generated text, cached so a repeat request inside the dedupe window can be replayed without paying for a second model run."
+    }
+  },
+  "required": [
+    "athlete_id",
+    "action",
+    "occurred_at"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

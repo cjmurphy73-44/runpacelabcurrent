@@ -3,26 +3,35 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Sparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import { useFitness } from "@/context/FitnessContext";
 import { useServices } from "@/services/providers/ServiceContext";
 
 export default function AIDeepDiveCard({ athleteId }) {
-  const { dailyMetrics, biometricTelemetry } = useFitness();
   const { functionGateway } = useServices();
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [verifiedAsOf, setVerifiedAsOf] = useState(null);
 
   const runAnalysis = async () => {
+    if (!athleteId || loading) return;
     setLoading(true);
-    // Lifestyle-factor logging is captured on DailyMetrics.holistic_factors, not a
-    // standalone entity; pass an empty array here to avoid a broken SDK reference.
-    const lifestyleFactors = [];
-
-    const prompt = `You are an elite sports scientist analyzing an athlete's unified training and recovery telemetry. Here is their CTL/ATL/TSB trend history (most recent last): ${JSON.stringify(dailyMetrics.slice(-30))}. Here is their recovery telemetry (HRV, sleep, active calories): ${JSON.stringify(biometricTelemetry.slice(0, 30))}. Here are their self-reported lifestyle/life-stress factors: ${JSON.stringify(lifestyleFactors)}. Write a detailed performance report that explicitly correlates physiological recovery cost (HRV, sleep, lifestyle stressors) with recent training stress (CTL/ATL/TSB trends), and outlines concrete, actionable physiological suggestions for the athlete going forward.`;
-    const response = await functionGateway.invoke('aiDeepDive', { athlete_id: athleteId, prompt });
-
-    setReport(response.data.result);
-    setLoading(false);
+    setError("");
+    setReport(null);
+    setVerifiedAsOf(null);
+    try {
+      const response = await functionGateway.invoke('aiDeepDive', { athlete_id: athleteId });
+      if (response?.data?.success !== true ||
+          response?.data?.source !== 'server_verified_observations' ||
+          typeof response?.data?.result !== 'string') {
+        throw new Error('Analysis could not be verified.');
+      }
+      setReport(response.data.result);
+      setVerifiedAsOf(response.data.as_of || null);
+    } catch (cause) {
+      setError(cause?.response?.data?.error || cause?.message || 'Deep Dive is temporarily unavailable.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -32,11 +41,14 @@ export default function AIDeepDiveCard({ athleteId }) {
         <CardTitle className="text-sm font-heading">AI Deep-Dive Analysis</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Button onClick={runAnalysis} disabled={loading} className="w-full">
+        <p className="text-xs text-muted-foreground">Uses your verified workout history and dated observations. No private health journal or coach messages are sent to the model. Advice is explanatory, not a plan change.</p>
+        <Button onClick={runAnalysis} disabled={loading || !athleteId} className="w-full">
           {loading ? "Analyzing..." : "Run Deep-Dive Analysis"}
         </Button>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {report && (
-          <div className="prose prose-sm dark:prose-invert max-w-none text-sm">
+          <div role="status" className="prose prose-sm dark:prose-invert max-w-none text-sm">
+            {verifiedAsOf && <p className="text-xs text-muted-foreground">Training observations as of {verifiedAsOf}</p>}
             <ReactMarkdown>{report}</ReactMarkdown>
           </div>
         )}

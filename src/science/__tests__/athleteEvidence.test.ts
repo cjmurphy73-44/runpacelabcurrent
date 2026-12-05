@@ -67,7 +67,7 @@ describe('evidence-aware training and recovery context', () => {
       workout('invalid', '2026-11-31'),
     ], [recovery(today, 0), ...Array.from({ length: 8 }, (_, i) => recovery(before(i + 1), 50))], today);
     expect(got.session_coverage.days_with_saved_workouts).toBe(0);
-    expect(got.recovery.hrv.state).toBe('missing_recent_measurement');
+    expect(got.recovery.hrv).toMatchObject({ observed_on: before(1), value: 50, baseline: 50 });
   });
 
   it('makes unavailable recovery and truncated history explicit instead of returning fake normality', () => {
@@ -104,5 +104,41 @@ describe('evidence-aware training and recovery context', () => {
     })], [recovery(today, 55)], today);
     expect(JSON.stringify(got)).not.toContain('period_started');
     expect(JSON.stringify(got)).not.toContain('pregnancy_status');
+  });
+});
+
+describe('independently dated recovery observations', () => {
+  it('uses yesterday’s HRV alongside today’s sleep, with separate baselines', () => {
+    const history = Array.from({length: 7}, (_, i) => recovery(before(i + 2), 50));
+    const got = evidenceAwareAthleteContext([], [
+      { date: today, sleep_duration_hours: 8.5 },
+      { date: before(1), hrv: 53 }, { date: before(1), hrv: 53 },
+      ...history,
+    ], today);
+    expect(got.recovery.hrv).toMatchObject({
+      state: 'descriptive_only', observed_on: before(1), baseline: 50, samples: 7,
+      threshold: 2, direction: 'above_recent_baseline',
+    });
+    expect(got.recovery.sleep_duration_hours).toMatchObject({
+      observed_on: today, baseline: 7.5, samples: 7, threshold: 0.5,
+    });
+    expect(got.recovery.resting_hr.state).toBe('missing_recent_measurement');
+  });
+
+  it('withholds only the conflicting channel and gives the same output in either row order', () => {
+    const rows = [recovery(today, 52), {date: today, hrv: 58},
+      ...Array.from({length: 7}, (_, i) => recovery(before(i + 1), 50))];
+    const got = evidenceAwareAthleteContext([], rows, today);
+    expect(got.recovery.hrv).toEqual({state: 'conflicting_recent_measurements', observed_on: today});
+    expect(got.recovery.resting_hr).toMatchObject({state: 'descriptive_only', baseline: 52, samples: 7});
+    expect(evidenceAwareAthleteContext([], [...rows].reverse(), today)).toEqual(got);
+  });
+
+  it('skips conflicting baseline days without rounding up the number of usable days', () => {
+    const rows = [recovery(today, 54), {date: before(7), hrv: 95},
+      ...Array.from({length: 7}, (_, i) => recovery(before(i + 1), 50))];
+    const got = evidenceAwareAthleteContext([], rows, today);
+    expect(got.recovery.hrv).toMatchObject({state: 'insufficient_personal_baseline', baseline_days: 6});
+    expect(got.recovery.resting_hr).toMatchObject({state: 'descriptive_only', samples: 7});
   });
 });

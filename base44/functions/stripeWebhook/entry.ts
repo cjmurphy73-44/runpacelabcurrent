@@ -69,10 +69,17 @@ export default async function(req) {
     // retried event is processed exactly once — independent of the subscription-level
     // dedup below.
     const eventId = test ? `stripe:test:${event.id}` : `stripe:${event.id}`;
-    try {
-      const seen = await sr.entities.WebhookEvent.filter({ event_id: eventId });
-      if (seen.length > 0) return Response.json({ received: true, duplicate: true });
-    } catch (e) { /* fail open — Stripe will retry */ }
+    // Event-log read is a security boundary. If the idempotency source is
+    // unavailable, reject and allow Stripe to retry instead of potentially
+    // executing the same paid entitlement update twice.
+    let seen;
+    try { seen = await sr.entities.WebhookEvent.filter({ event_id: eventId }, '-created_date', 2); }
+    catch { return Response.json({ error: 'Webhook idempotency temporarily unavailable' }, { status: 503 }); }
+    if (!Array.isArray(seen) || seen.length > 1 || seen.some(row =>
+      row?.event_id && row.event_id !== eventId)) {
+      return Response.json({ error: 'Webhook idempotency could not be verified' }, { status: 503 });
+    }
+    if (seen.length > 0) return Response.json({ received: true, duplicate: true });
 
     const provision = async (userId, plan, status, customer, subId, periodEnd) => {
       // Validate the user exists before provisioning — prevents granting access to
@@ -87,7 +94,10 @@ export default async function(req) {
     };
 
     const logEvent = async (outcome) => {
-      try { await sr.entities.WebhookEvent.create({ event_id: eventId, provider: "stripe", outcome }); } catch (e) { console.warn("WebhookEvent log failed:", e); }
+      // Missing idempotency records are not a completed webhook. A retry may
+      // safely reapply identical subscription state; never silently acknowledge
+      // without the durable event marker.
+      await sr.entities.WebhookEvent.create({ event_id: eventId, provider: "stripe", outcome });
     };
 
     // Paid access is granted by Stripe Checkout only, and only once payment is actually
@@ -176,8 +186,8 @@ export default async function(req) {
 
     return Response.json({ received: true });
   } catch (e) {
-    console.error("stripeWebhook", e.message);
-    try { if (base44) await reportError(base44, { source: "stripeWebhook", message: e.message, stack: e.stack, severity: "High" }); } catch {}
-    return Response.json({ error: e.message }, { status: 500 });
+    console.error("stripeWebhook processing failed");
+    try { if (base44) await reportError(base44, { source: "stripeWebhook", message: "Webhook processing failed", severity: "High" }); } catch {}
+    return Response.json({ error: "Webhook processing temporarily unavailable" }, { status: 503 });
   }
 }

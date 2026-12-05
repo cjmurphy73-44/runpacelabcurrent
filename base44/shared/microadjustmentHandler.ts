@@ -1,9 +1,11 @@
-import { getAuthorizedAthlete, isRecordId } from './ownership.ts';
+import {isRecordId} from './ownership.ts';
+import {resolveAthleteIntelligenceOwner} from './resolveAthleteIntelligenceOwner.ts';
 import { assertPaidPlan } from './planGate.ts';
 import { claimRateLimit } from './rateLimit.ts';
 import { validateAdjustments } from './planValidation.ts';
 import { validateAthleteApproval } from './athletePlanApproval.ts';
 import { buildCoachingEvidence } from './coachingEvidence.ts';
+import { readAthleteRecoveryHistory, readAthleteWorkoutHistory } from './athleteUnderstanding.ts';
 import { signPlanProposal, verifyPlanProposal } from './planProposalSignature.ts';
 
 export async function handleMicroadjustment(base44: any, req: Request, config: { signingKey?: string; allowWrites?: boolean } = {}) {
@@ -14,24 +16,59 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
 
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
-        Object.keys(body).some(key => !['athlete_id','mode','approved_adjustments'].includes(key))) {
+        Object.keys(body).some(key => !['athlete_id','mode','approved_adjustments','reflection_workout_id','consent_to_rpe'].includes(key))) {
       return Response.json({ error: 'Invalid request' }, { status: 400 });
     }
     const { athlete_id, mode = 'preview', approved_adjustments } = body;
     if (mode !== 'preview' && mode !== 'approve') return Response.json({ error: 'Invalid mode' }, { status: 400 });
     if (!isRecordId(athlete_id)) return Response.json({ error: 'athlete_id is required' }, { status: 400 });
+    const reflectionRequested=body.reflection_workout_id!==undefined||body.consent_to_rpe!==undefined;
+    if(reflectionRequested&&(mode!=='preview'||!isRecordId(body.reflection_workout_id)||
+       body.consent_to_rpe!==true))
+      return Response.json({error:'Explicit one-time RPE consent is required'},{status:400});
 
-    const athlete = await getAuthorizedAthlete(base44, user, athlete_id);
-    if (!athlete || athlete.created_by_id !== user.id) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
+    // The exact persisted verified profile link is the same owner contract
+    // used by athlete intelligence. A coach assignment alone is not enough.
+    const athlete=await resolveAthleteIntelligenceOwner(base44,user,athlete_id).catch(()=>null);
+    if(!athlete)return Response.json({error:'Athlete profile not found'},{status:404});
 
     const signingKey = config.signingKey ?? (globalThis as any).Deno?.env?.get?.('PLAN_APPROVAL_SIGNING_KEY') ?? '';
     // Backend approval remains off until real hosted ownership, concurrency,
     // mutation and readback acceptance has been independently completed.
     // A signing key alone must never activate production plan writes.
-    const writesEnabled = config.allowWrites ??
-      ((globalThis as any).Deno?.env?.get?.('PLAN_APPROVED_MUTATIONS_ENABLED') === 'true');
+    const writesEnabled = config.allowWrites === true; // Only explicit trusted test fixture; production entry sets false.
     const gate = await assertPaidPlan(base44, user);
     if (!gate.ok) return Response.json({ error: 'Micro-adjustments require a Pro plan.', plan: gate.plan }, { status: 402 });
+
+    let consentedRpe: {perceived_effort:number;sport:string;date:string}|null=null;
+    if(reflectionRequested){
+      // Explicit per-request sharing of the RPE alone. No notes, no persistent
+      // AI consent and no plan mutations during preview.
+      const reflectionStore=base44.asServiceRole.entities.AthleteSessionReflection;
+      if(!reflectionStore?.filter)return Response.json({error:'Reflection source unavailable'},{status:503});
+      const workout=await base44.asServiceRole.entities.WorkoutSession.get(body.reflection_workout_id).catch(()=>null);
+      if(!workout||workout.id!==body.reflection_workout_id||workout.athlete_id!==athlete_id)
+        return Response.json({error:'Reflection workout not found'},{status:404});
+      let saved: any;
+      try{
+        const response=await reflectionStore.filter({workout_id:workout.id,
+          athlete_id,user_id:user.id},'-created_date',2);
+        const rows=Array.isArray(response)?response:response?.data;
+        if(!Array.isArray(rows)||rows.length>1||
+          rows.some((row:any)=>!row||!isRecordId(row.id)||
+            row.workout_id!==workout.id||row.athlete_id!==athlete_id||
+            row.user_id!==user.id))
+          return Response.json({error:'Reflection could not be verified'},{status:503});
+        saved=rows[0];
+      }catch{return Response.json({error:'Reflection source unavailable'},{status:503});}
+      if(!saved||!Number.isInteger(saved.perceived_effort)||
+         saved.perceived_effort<1||saved.perceived_effort>10)
+        return Response.json({error:'Saved effort rating unavailable'},{status:409});
+      consentedRpe={perceived_effort:saved.perceived_effort,
+        sport:typeof workout.sport==='string'?workout.sport.slice(0,40):'unknown',
+        date:typeof workout.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(workout.date)?
+          workout.date:'not_recorded'};
+    }
 
     const today = new Date().toISOString().slice(0, 10);
     const pending = await base44.asServiceRole.entities.TrainingPlanSession.filter({ athlete_id, status: 'pending' });
@@ -44,7 +81,7 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
       if (mode === 'approve') {
         return Response.json({ error: 'No pending sessions remain. Refresh the plan before approving.', state: 'stale_session' }, { status: 409 });
       }
-      return Response.json({ success: true, mode: 'preview', approval_available: false, requires_athlete_approval: true, message: 'No upcoming pending sessions to adjust', proposed: [], adjusted: [] });
+      return Response.json({ success: true, mode: 'preview', approval_available: false, requires_athlete_approval: true, reflection_rpe_included:Boolean(consentedRpe),reflection_notes_excluded:true, message: 'No upcoming pending sessions to adjust', proposed: [], adjusted: [] });
     }
 
     // Approval is a separate, explicit athlete action. The client must show the
@@ -90,14 +127,13 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     // Athlete-scoped, bounded readings. Never query private journal entities.
     const earliest = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
     const entities = base44.asServiceRole.entities;
-    const [workouts, recovery] = await Promise.all([
-      entities.WorkoutSession.filter({ athlete_id, date: { $gte: earliest } }, '-date', 251),
-      entities.DailyMetrics.filter({ athlete_id, date: { $gte: earliest } }, '-date', 251),
-    ]);
-    if (!Array.isArray(workouts) || !Array.isArray(recovery) ||
-      workouts.length > 250 || recovery.length > 250 ||
-      workouts.some(w => w.athlete_id !== athlete_id) ||
-      recovery.some(w => w.athlete_id !== athlete_id)) {
+    let workouts: any[], recovery: any[];
+    try {
+      [workouts, recovery] = await Promise.all([
+        readAthleteWorkoutHistory(entities, athlete_id, earliest, today),
+        readAthleteRecoveryHistory(entities, athlete_id, earliest, today),
+      ]);
+    } catch {
       return Response.json({ state: 'unavailable', reason: 'athlete_history_unavailable' }, { status: 503 });
     }
     const evidence = buildCoachingEvidence(workouts, recovery, today);
@@ -110,7 +146,7 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     }
 
     const llmResult = await base44.integrations.Core.InvokeLLM({
-      prompt: `You are an endurance coach. Use ONLY the following deterministic, owner-scoped observations. All observations are descriptive, and uncertainty must be stated. Do not diagnose illness, injury, hormone state or overtraining. Never infer an athlete's menstrual data, private health journal, or unrecorded sessions. If there is insufficient relevant evidence, propose no change. Avoid progression increases on weak evidence. Do not assume sleep or HRV changes cause fatigue. Return a bounded suggestion for each session, with rationale grounded in actual present observations.\nEVIDENCE: ${JSON.stringify(evidence)}\nUPCOMING SESSIONS: ${JSON.stringify(upcoming.map(s => ({ id:s.id,date:s.date,sport:s.sport,duration:s.prescribed_duration_minutes,zone:s.prescribed_intensity_zone })))}\nNo automatic changes are authorized. Athlete must review and approve separately.`,
+      prompt: `You are an endurance coach. Use ONLY the following deterministic, owner-scoped observations. All observations are descriptive, and uncertainty must be stated. Do not diagnose illness, injury, hormone state or overtraining. Never infer an athlete's menstrual data, private health journal, or unrecorded sessions. If there is insufficient relevant evidence, propose no change. Avoid progression increases on weak evidence. Do not assume sleep or HRV changes cause fatigue. Return a bounded suggestion for each session, with rationale grounded in actual present observations.\nEVIDENCE: ${JSON.stringify(evidence)}\nCONSENTED ATHLETE RPE (one-time, subjective report not measured readiness): ${consentedRpe ? JSON.stringify(consentedRpe) : 'not provided'}\nA reported RPE alone does not diagnose fatigue, injury or adaptation. No private athlete note is supplied; do not infer one.\nUPCOMING SESSIONS: ${JSON.stringify(upcoming.map(s => ({ id:s.id,date:s.date,sport:s.sport,duration:s.prescribed_duration_minutes,zone:s.prescribed_intensity_zone })))}\nNo automatic changes are authorized. Athlete must review and approve separately.`,
       response_json_schema: {
         type: 'object',
         properties: {
@@ -158,6 +194,8 @@ export async function handleMicroadjustment(base44: any, req: Request, config: {
     })));
     return Response.json({ success: true, mode: 'preview', requires_athlete_approval: true, approval_available: approvalAvailable, evidence,
       proposed, rejected: validation.rejected,
+      reflection_rpe_included:Boolean(consentedRpe),
+      reflection_notes_excluded:true,
       summary: typeof llmResult?.summary === 'string' ? llmResult.summary : '',
       evidence_limits: ['Approval is disabled until a server signing key and hosted write/readback verification are configured.', 'Recovery records may be missing or sparse.',
         'Modelled TSB is not a direct measure of fatigue.',

@@ -1,20 +1,16 @@
 import React from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import moment from "moment";
 import TodaySessionCard from "../TodaySessionCard";
 
-const signals = vi.hoisted(() => ({
-  telemetry: [],
-  injury: { level: "none", loading: false, unavailable: false },
-}));
 vi.mock("@/context/FitnessContext", () => ({
-  useFitness: () => ({ biometricTelemetry: signals.telemetry, dailyMetrics: [] }),
+  useFitness: () => ({ biometricTelemetry: [], dailyMetrics: [] }),
 }));
-vi.mock("@/hooks/useCoachInjurySignal", () => ({
-  useCoachInjurySignal: () => signals.injury,
-}));
+vi.mock("@/hooks/useCoachInjurySignal", () => ({ useCoachInjurySignal: () => mocks.injury }));
+
+const mocks = vi.hoisted(() => ({ injury: { level: "none", loading: false } }));
 
 const athlete = { id: "athlete-1" };
 const emptySchedule = { plan: null, sessions: [], workoutBySession: {} };
@@ -26,11 +22,7 @@ function showSchedule(schedule) {
   );
 }
 
-beforeEach(() => {
-  signals.telemetry = [];
-  signals.injury = { level: "none", loading: false, unavailable: false };
-});
-afterEach(cleanup);
+afterEach(() => { cleanup(); mocks.injury = { level: "none", loading: false }; });
 
 it("directs athletes without an active plan to training plans", () => {
   showSchedule(emptySchedule);
@@ -39,11 +31,64 @@ it("directs athletes without an active plan to training plans", () => {
   expect(screen.getByRole("link", { name: "Open training plans" }).getAttribute("href")).toBe("/plan");
 });
 
-it("shows a rest day for an active plan with no session scheduled today", () => {
+it("does not mislabel a missing session as a prescribed rest day", () => {
   showSchedule({ ...emptySchedule, plan });
-  expect(screen.getByText("Rest Day")).toBeTruthy();
+  expect(screen.getByText("No session scheduled")).toBeTruthy();
+  expect(screen.getByText(/does not confirm a prescribed rest day/i)).toBeTruthy();
+  expect(screen.queryByText("Planned rest")).toBeNull();
+});
+it("reports planned rest only when explicitly saved in the active plan",()=>{
+  showSchedule({...emptySchedule,plan,sessions:[{
+    id:"rest-1",date:moment().format("YYYY-MM-DD"),
+    sport:"rest",session_type:"rest",status:"pending",
+  }]});
+  expect(screen.getByText("Planned rest")).toBeTruthy();
+  expect(screen.getByText(/explicitly schedules rest today/i)).toBeTruthy();
 });
 
+it("shows an uncluttered running prescription and a clear plan action on mobile",()=>{
+  const date=moment().format("YYYY-MM-DD");
+  showSchedule({...emptySchedule,plan:{...plan,pace_zones:[{
+    zone:"zone_1",pace_range:"6:00–6:30 /km (9:40–10:30 /mi)",
+    hr_range:"under 145 bpm",
+  }]},sessions:[{id:"run-1",date,sport:"running",status:"pending",
+    prescribed_duration_minutes:25,prescribed_intensity_zone:"zone_1"}]});
+  expect(screen.getByRole("link",{name:"View session plan"}).getAttribute("href")).toBe("/plan");
+  expect(screen.getByText("6:00–6:30 /km")).toBeTruthy();
+  expect(screen.getByText(/Alternative pace units: 9:40–10:30 \/mi/)).toBeTruthy();
+  expect(screen.getByText("Target pace")).toBeTruthy();
+  expect(screen.getByText("Duration")).toBeTruthy();
+});
+it("treats a named return-phase prescription as a description instead of a numbered zone",()=>{
+ const date=moment().format("YYYY-MM-DD");
+ showSchedule({...emptySchedule,plan,sessions:[{
+  id:"return",date,sport:"running",status:"pending",
+  prescribed_duration_minutes:25,
+  prescribed_intensity_zone:"Walk-Run Jog (Return Phase)",
+ }]});
+ expect(screen.getByText("Walk-Run Jog (Return Phase)")).toBeTruthy();
+ expect(screen.queryByText(/Zone 1/)).toBeNull();
+ expect(screen.getByRole("heading",{name:"Today’s session"})).toBeTruthy();
+ expect(screen.getByRole("link",{name:"Week view"}).getAttribute("href")).toBe("/calendar");
+});
+it("presents a saved warm-up, intervals and cooldown without invented repeats",()=>{
+ const date=moment().format("YYYY-MM-DD");
+ showSchedule({...emptySchedule,plan,sessions:[{
+  id:"planned",date,sport:"running",status:"pending",
+  prescribed_duration_minutes:15,
+  structured_steps:[
+   {type:"warmup",duration_seconds:300,description:"Start gently"},
+   {type:"interval",duration_seconds:60,description:"Jog comfortably"},
+   {type:"recovery",duration_seconds:60,description:"Walk"},
+   {type:"cooldown",duration_seconds:300,description:"Easy walk"},
+  ],
+ }]});
+ expect(screen.getByRole("region",{name:"Saved session structure"})).toBeTruthy();
+ expect(screen.getByText("Warm-up")).toBeTruthy();
+ expect(screen.getByText("Jog comfortably")).toBeTruthy();
+ expect(screen.getByText("Easy walk")).toBeTruthy();
+ expect(screen.queryByText(/repeat 10 times/i)).toBeNull();
+});
 it("leads with the pending session and links to the full multi-sport schedule", () => {
   const date = moment().format("YYYY-MM-DD");
   showSchedule({
@@ -57,53 +102,19 @@ it("leads with the pending session and links to the full multi-sport schedule", 
   expect(screen.getByRole("link", { name: "View all 2 sessions in Calendar" }).getAttribute("href")).toBe("/calendar");
 });
 
-it("does not turn an undated HRV sample into an automatic recovery alert", () => {
-  const date = moment().format("YYYY-MM-DD");
-  signals.telemetry = [
-    {date:"2020-01-01",hrv_ms:20,recovery_source:"garmin"},
-    {date:"2020-01-02",hrv_ms:80,recovery_source:"garmin"},
-    {date:"2020-01-03",hrv_ms:82,recovery_source:"garmin"},
-    {date:"2020-01-04",hrv_ms:79,recovery_source:"garmin"},
-    {date:"2020-01-05",hrv_ms:81,recovery_source:"garmin"},
-  ];
-  showSchedule({...emptySchedule,plan,sessions:[{
-    id:"run",date,sport:"running",status:"pending",prescribed_duration_minutes:35,
+it.each([
+  ["trail_running", {level:"hold",loading:false}],
+  ["treadmill_running", {level:"none",loading:false,unavailable:true}],
+  ["running", {level:"none",loading:true}],
+])("withholds %s targets during a restriction or uncertain coach status", (sport, injury) => {
+  mocks.injury = injury;
+  showSchedule({...emptySchedule, plan, sessions: [{
+    id:"run", date:moment().format("YYYY-MM-DD"), sport, status:"pending",
+    prescribed_intensity_zone:"z2", prescribed_duration_minutes:47,
   }]});
-  expect(screen.queryByText(/Recovery Alert/)).toBeNull();
-  expect(screen.queryByText(/HRV is notably below baseline/)).toBeNull();
-  expect(screen.getByText(/record your perceived effort and how you felt/i)).toBeTruthy();
-});
-it("a coach hold does not automatically allow cross-training or running", () => {
-  const date = moment().format("YYYY-MM-DD");
-  signals.injury = {level:"hold",loading:false,unavailable:false,
-    summary:"Running paused following coach discussion",evidence:[],clearing:false};
-  showSchedule({...emptySchedule,plan,sessions:[{
-    id:"run",date,sport:"running",status:"pending",prescribed_duration_minutes:35,
-  }]});
-  expect(screen.getByText(/cross-training is not automatically cleared/i)).toBeTruthy();
-  expect(screen.queryByText(/rest or very easy cross-training until you're cleared/i)).toBeNull();
-  expect(screen.queryByText(/Readiness is high/)).toBeNull();
-});
-
-it("does not present running targets as executable when coach status cannot load", () => {
-  const date = moment().format("YYYY-MM-DD");
-  signals.injury = { level:"none", loading:false, unavailable:true, reload:vi.fn() };
-  showSchedule({...emptySchedule,plan,sessions:[{
-    id:"run",date,sport:"running",status:"pending",
-    prescribed_duration_minutes:50,prescribed_intensity_zone:"Z4",
-  }]});
-  expect(screen.getByText(/Coaching status unavailable/)).toBeTruthy();
-  expect(screen.queryByRole("heading", {name:"running"})).toBeNull();
-  expect(screen.getByText(/not a clearance/i)).toBeTruthy();
-});
-
-it.each(["trail_running","treadmill_running"])("running hold also pauses %s", sport => {
-  const date=moment().format("YYYY-MM-DD");
-  signals.injury={level:"hold",loading:false,unavailable:false,
-    summary:"Running paused",evidence:[],clearing:false};
-  showSchedule({...emptySchedule,plan,sessions:[{
-    id:"held",date,sport,status:"pending",prescribed_duration_minutes:25,
-  }]});
-  expect(screen.getByText(/cross-training is not automatically cleared/i)).toBeTruthy();
-  expect(screen.queryByRole("heading",{name:sport})).toBeNull();
+  expect(screen.queryByText("47 min")).toBeNull();
+  expect(screen.queryByRole("link",{name:"View session plan"})).toBeNull();
+  if (injury.loading || injury.unavailable) {
+    expect(screen.getByText(/running restrictions could not be verified/i)).toBeTruthy();
+  }
 });

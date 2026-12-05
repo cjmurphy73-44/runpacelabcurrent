@@ -14,6 +14,12 @@ import { getSyncLookbackDays } from '../../shared/syncLookback.ts';
 import { parseFitWithLaps, summarizeStream } from '../../shared/workoutParsers.ts';
 import { inlineWorkoutStream, isUsableTelemetry, MAX_STREAM_SAMPLES } from '../../shared/streamValidity.ts';
 import { persistCorosBatches } from '../../shared/corosBatchPersistence.ts';
+import { archiveLongImportedRecording } from '../../shared/importedRecordingArchive.ts';
+import { archiveConfirmedCorosHistory } from '../../shared/corosHistoricalArchive.ts';
+import { readExistingWorkoutDates } from '../../shared/readExistingWorkoutDates.ts';
+import { verifiedAppOrigin } from '../../shared/verifiedAppOrigin.ts';
+import { isCompleteCorosFit } from '../../shared/corosRecordingArchive.ts';
+import { readBoundedProviderFit } from '../../shared/providerFitDownload.ts';
 import { corosActivityId, isDuplicateCorosSession } from '../../shared/corosActivityIdentity.ts';
 import {
   corosAccessToken, fetchWithTimeout, mcpPost, mcpToolCall,
@@ -59,10 +65,8 @@ function selfUrl(_req: Request): string {
 // browser must land on the real app. Prefer the platform's X-Base44-App-Url header;
 // fall back to deriving from the registered redirect URI so it still works in tests.
 function appOrigin(req: Request): string {
-  const header = req.headers.get('X-Base44-App-Url');
-  if (header) return header.replace(/\/+$/, '');
   const base = env('COROS_REDIRECT_URI') || 'https://trainpacelab.base44.app/functions/corosSync';
-  try { return new URL(base).origin; } catch { return 'https://trainpacelab.base44.app'; }
+  return verifiedAppOrigin(req.headers.get('X-Base44-App-Url'), base);
 }
 
 // Friendly HTML callback page shown on the OAuth landing — surfaces COROS's real
@@ -106,10 +110,20 @@ async function pkceChallenge(verifier: string): Promise<string> {
   return b64url(digest);
 }
 
+// Server-only key that signs the OAuth state. It must never be a value a browser
+// can read: the DCR client_id is public (it is returned inside authorize_url), so
+// signing state with it would let anyone forge a state that binds their own COROS
+// account to another athlete's profile.
+function getStateKey(): string {
+  return env('COROS_STATE_SECRET');
+}
+
 // HMAC-signed state carries athleteId + the PKCE verifier so the callback is stateless.
-async function buildState(athleteId: string, verifier: string): Promise<string> {
+async function buildState(athleteId: string, verifier: string): Promise<string | null> {
+  const key = getStateKey();
+  if (!key) return null;
   const payload = `${athleteId}.${b64url(new TextEncoder().encode(verifier))}`;
-  const sig = await hmacBase64Url(payload, getClientId() || '');
+  const sig = await hmacBase64Url(payload, key);
   return `${payload}.${sig}`;
 }
 async function parseState(state: string): Promise<{ athleteId: string | null; verifier: string | null; ok: boolean }> {
@@ -124,10 +138,10 @@ async function parseState(state: string): Promise<{ athleteId: string | null; ve
   const verifierB64 = parts[1];
   const sig = parts.slice(2).join('.');
   if (!athleteId || !verifierB64 || !sig) return { athleteId: null, verifier: null, ok: false };
-  const clientId = getClientId();
-  if (!clientId) return { athleteId: null, verifier: null, ok: false };
+  const key = getStateKey();
+  if (!key) return { athleteId: null, verifier: null, ok: false };
   const payload = `${athleteId}.${verifierB64}`;
-  if (!constantTimeEqual(await hmacBase64Url(payload, clientId), sig)) return { athleteId, verifier: null, ok: false };
+  if (!constantTimeEqual(await hmacBase64Url(payload, key), sig)) return { athleteId, verifier: null, ok: false };
   try { return { athleteId, verifier: b64urlDecode(verifierB64), ok: true }; }
   catch { return { athleteId, verifier: null, ok: false }; }
 }
@@ -167,16 +181,21 @@ async function handleOAuthCallback(req, base44) {
   });
   if (!tokenRes.ok) {
     const txt = await tokenRes.text();
-    console.error('COROS token exchange failed:', tokenRes.status, txt);
-    // Map the common COROS reasons to plain language for the athlete.
-    let reason = txt;
-    try { const j = JSON.parse(txt); reason = j.error_description || j.error || txt; } catch { /* not JSON */ }
+    // An OAuth provider failure may contain credentials, identifiers or
+    // returned tokens. Never log it or echo it into a browser callback page.
+    console.error('COROS token exchange failed:', tokenRes.status);
+    let reason = 'provider_rejected_authorization';
+    try {
+      const j = JSON.parse(txt);
+      const code = typeof j?.error === 'string' ? j.error : '';
+      if (['invalid_grant','invalid_request','invalid_client','unauthorized_client','access_denied'].includes(code)) reason = code;
+    } catch { /* avoid reflecting unstructured provider text */ }
     const hint = /invalid_grant/i.test(reason)
       ? ' The authorization code expired (COROS allows only about a minute) or was already used. Log into coros.com first, then connect and approve quickly.'
       : /redirect_uri/i.test(reason)
         ? ' The redirect address did not match what COROS has registered. Contact support.'
         : '';
-    return callbackPage('error', 'COROS connection failed', `COROS rejected the token exchange (${tokenRes.status}).${hint} Reason: ${reason}`, origin);
+    return callbackPage('error', 'COROS connection failed', `COROS rejected the token exchange (${tokenRes.status}).${hint} Error code: ${reason}`, origin);
   }
   const tok = await tokenRes.json();
 
@@ -224,6 +243,7 @@ async function handleWebhook(req, base44) {
   let summary = null;
   let sourceFormat = 'webhook';
   let fitParsed = null;
+  let originalFitBytes = null;
   if (body.fit_file_url || activity.fit_file_url) {
     try {
       const fitUrl = body.fit_file_url || activity.fit_file_url;
@@ -231,13 +251,15 @@ async function handleWebhook(req, base44) {
       if (!urlCheck.ok) return Response.json({ error: 'fit_file_url not allowed' }, { status: 400 });
       const r = await fetch(fitUrl);
       if (r.ok) {
-        const parsed = parseFitWithLaps(new Uint8Array(await r.arrayBuffer()));
+        const downloaded = await readBoundedProviderFit(r);
+        const parsed = downloaded ? parseFitWithLaps(downloaded) : null;
         if (parsed?.stream?.length) {
           const s = summarizeStream(parsed.stream);
           // Only a real recording replaces the summary; a header-only file falls through
           // so the session is still logged, just without telemetry.
           if (isUsableTelemetry(parsed.stream, s.duration_seconds)) {
             fitParsed = parsed;
+            if (isCompleteCorosFit(downloaded)) originalFitBytes = downloaded;
             summary = {
               derived_date: activity.date || activity.start_time?.slice(0, 10) || null,
               sport: normalizeSport(activity.sport || activity.activity_type),
@@ -265,6 +287,33 @@ async function handleWebhook(req, base44) {
     };
   }
 
+  const labelId = activity.label_id ?? activity.LabelId ?? body.label_id ?? null;
+  const sportType = activity.sport_type ?? activity.SportType ?? body.sport_type ?? null;
+
+  // The webhook payload carries averages only. COROS keeps the watch's own recording for
+  // every activity, so it is fetched here and the session is built from second-by-second
+  // telemetry rather than falling back to an average-HR estimate.
+  if (!fitParsed && connection && labelId != null) {
+    try {
+      const token = await corosAccessToken(connection, base44);
+      const fit = await downloadCorosFit(token, labelId, sportType);
+      if (fit?.stream?.length) {
+        const measured = summarizeStream(fit.stream);
+        if (isUsableTelemetry(fit.stream, measured.duration_seconds)) {
+          fitParsed = fit;
+          originalFitBytes = fit.originalBytes || null;
+          summary.duration_seconds = measured.duration_seconds || summary.duration_seconds;
+          if (measured.distance_km) summary.distance_km = measured.distance_km;
+          if (measured.avg_hr) summary.avg_hr = measured.avg_hr;
+          if (measured.max_hr) summary.max_hr = measured.max_hr;
+          sourceFormat = fit.fileType || 'fit';
+        }
+      }
+    } catch (e) {
+      console.warn('COROS recording fetch failed:', (e as Error).message);
+    }
+  }
+
   const date = summary.derived_date;
   let durationMinutes = summary.duration_seconds ? summary.duration_seconds / 60 : Number(activity.duration_minutes || 0);
   if (!date || isNaN(Date.parse(date)) || durationMinutes < 1 || durationMinutes > 1440) {
@@ -279,10 +328,7 @@ async function handleWebhook(req, base44) {
   const athlete = await base44.asServiceRole.entities.AthleteProfile.get(athleteId).catch(() => null);
   if (!athlete) return Response.json({ error: 'Athlete profile not found' }, { status: 404 });
 
-  const providerActivityId = corosActivityId(
-    activity.label_id ?? activity.LabelId ?? body.label_id,
-    activity.sport_type ?? activity.SportType ?? body.sport_type,
-  );
+  const providerActivityId = corosActivityId(labelId, sportType);
   const existingSessions = await base44.asServiceRole.entities.WorkoutSession.filter({ athlete_id: athleteId, date });
   const candidate = { date, sport, duration_minutes: durationMinutes, distance_km: distanceKm,
     source_provider: 'coros', provider_activity_id: providerActivityId };
@@ -291,7 +337,16 @@ async function handleWebhook(req, base44) {
 
   const restHr = athlete.resting_hr || 60;
   const maxHr = athlete.max_heart_rate || summary.max_hr || 190;
-  const sessionTrimp = summary.avg_hr ? calcTrimp(durationMinutes, summary.avg_hr, restHr, maxHr, athlete.sex) : 0;
+  // Provenance follows the data actually used: a downloaded recording is integrated
+  // sample by sample, and only a genuinely summary-only activity is labelled as such.
+  const sessionLoad = resolveSessionLoad({
+    stream: fitParsed?.stream,
+    durationSeconds: Math.round(durationMinutes * 60),
+    avgHr: summary.avg_hr,
+    restHr,
+    maxHr,
+    sex: athlete.sex,
+  });
 
   const positiveOrNull = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
   const nativeKcal = positiveOrNull(activity.calories ?? activity.active_calories ?? activity.active_kilocalories ?? body.calories);
@@ -325,7 +380,9 @@ async function handleWebhook(req, base44) {
     avg_hr: summary.avg_hr || undefined,
     max_hr: summary.max_hr || undefined,
     source_format: sourceFormat,
-    session_trimp: sessionTrimp,
+    session_trimp: sessionLoad.session_trimp,
+    load_source: sessionLoad.load_source,
+    load_coverage_pct: sessionLoad.load_coverage_pct,
     zone_seconds: zoneResult.zone_seconds,
     zone_method: zoneResult.zone_method,
     zone_bounds_bpm: zoneResult.zone_bounds_bpm,
@@ -335,6 +392,19 @@ async function handleWebhook(req, base44) {
     ...energy,
   });
 
+  const sampleCount = fitParsed?.stream?.length || 0;
+  const recordingArchive = sampleCount > MAX_STREAM_SAMPLES && env('COROS_FIT_ARCHIVE_WRITES') !== 'enabled'
+    ? { state: 'unavailable', reason: 'provider_archive_disabled' }
+    : await archiveLongImportedRecording({
+    archive: base44.asServiceRole.entities.WorkoutOriginalRecording,
+    workoutStore: base44.asServiceRole.entities.WorkoutSession,
+  }, {
+    session, ownerUserId: athlete.created_by_id, format: 'fit',
+    bytes: originalFitBytes, sampleCount,
+  });
+  if (recordingArchive.state === 'unavailable') {
+    console.warn('COROS original recording not durably archived:', recordingArchive.reason);
+  }
   const load = await recomputeCTLATLTSB(base44, athleteId).catch(() => null);
   const trainingLoadRefreshed = load?.success === true;
   // Call the shared module directly (not the HTTP wrapper) — the webhook has no user
@@ -349,10 +419,15 @@ async function handleWebhook(req, base44) {
   if (connection) {
     await base44.asServiceRole.entities.CorosConnection.update(connection.id, {
       last_sync_at: new Date().toISOString(),
-      last_error: trainingLoadRefreshed ? '' : 'Workout saved; training load could not be refreshed.',
+      last_error: recordingArchive.state === 'unavailable'
+        ? 'Workout saved, but the full original recording could not be archived.'
+        : trainingLoadRefreshed ? '' : 'Workout saved; training load could not be refreshed.',
     });
   }
-  return Response.json({ success: true, workout_session_id: session.id, training_load_refreshed: trainingLoadRefreshed });
+  return Response.json({ success: true, workout_session_id: session.id, training_load_refreshed: trainingLoadRefreshed,
+    original_recording_archive: recordingArchive.state,
+    original_recording_archive_reason: recordingArchive.reason,
+    outcome: recordingArchive.state === 'unavailable' ? 'saved_recording_incomplete' : 'completed' });
 }
 
 // App-user action: return the COROS MCP OAuth authorize URL (PKCE) for the browser to redirect to.
@@ -365,6 +440,10 @@ async function handleAuthorize(req, base44) {
   const verifier = randomB64url(32);
   const challenge = await pkceChallenge(verifier);
   const state = await buildState(athlete.id, verifier);
+  if (!state) {
+    console.error('COROS authorize: COROS_STATE_SECRET is not configured');
+    return Response.json({ error: 'COROS connection is not configured yet. Please contact support.' }, { status: 503 });
+  }
   const redirectUri = selfUrl(req);
   console.log('COROS authorize: redirect_uri =', redirectUri, 'athlete =', athlete.id);
   const params = new URLSearchParams({
@@ -558,19 +637,9 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
   // one entity_list per workout. A 100-workout pull used to fire 100 list calls back-to-back
   // and trip the 140/minute entity limit.
   const queryDates = [...new Set(mappedRecords.map((s) => s.date))];
-  const existingByDate = new Map<string, any[]>();
-  for (let i = 0; i < queryDates.length; i += 100) {
-    const rows = await base44.asServiceRole.entities.WorkoutSession.filter(
-      { athlete_id: athlete.id, date: { $in: queryDates.slice(i, i + 100) } },
-      'date',
-      500,
-    );
-    for (const s of (Array.isArray(rows) ? rows : rows?.items || [])) {
-      const bucket = existingByDate.get(s.date) || [];
-      bucket.push(s);
-      existingByDate.set(s.date, bucket);
-    }
-  }
+  const existingByDate = await readExistingWorkoutDates(
+    base44.asServiceRole.entities.WorkoutSession, athlete.id, queryDates,
+  );
 
   let duplicates = 0;
   const toCreate = [];
@@ -581,10 +650,17 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
     const existing = sameDay.find(isDuplicate);
     if (existing || toCreate.some((s) => s.date === mapped.date && isDuplicate(s))) {
       duplicates++;
-      if (existing?.source_provider === 'coros'
+      // The label id is COROS's own activity identity; the sport code in front of it can
+      // differ between the webhook payload and the MCP record for the same activity.
+      const labelOf = (id) => (typeof id === 'string' && id.includes(':') ? id.slice(id.indexOf(':') + 1) : id);
+      const sameIdentity = existing?.source_provider === 'coros'
         && mapped.provider_activity_id
-        && existing.provider_activity_id === mapped.provider_activity_id
-        && !existing.streams?.length && fileKeys.has(mapped)) {
+        && (existing.provider_activity_id === mapped.provider_activity_id
+          || labelOf(existing.provider_activity_id) === labelOf(mapped.provider_activity_id));
+      // A legacy row imported before provider identity was stored is upgraded too: the
+      // date/sport/duration/distance match that put it in this branch is what identifies it.
+      const legacyMatch = existing && !existing.provider_activity_id && mapped.provider_activity_id;
+      if (existing && !existing.streams?.length && !existing.original_recording_sha256 && fileKeys.has(mapped) && (sameIdentity || legacyMatch)) {
         recoverable.set(existing.id, { existing, mapped });
       }
       continue;
@@ -597,6 +673,10 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
   // analytics because it has no stream.
   let summary_only = 0;
   const error_messages: string[] = [];
+  // Only bounded, verified FIT bytes are candidates for immutable storage.
+  // No row is linked until the batch write is independently read back by
+  // its exact COROS provider identity.
+  const pendingOriginals: any[] = [];
   for (const payload of toCreate) {
     const key = fileKeys.get(payload);
     if (!key) { summary_only++; continue; }
@@ -605,6 +685,10 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
       if (!applyFitTelemetry(payload, fit, athlete)) {
         summary_only++;
         error_messages.push('Original COROS FIT was unavailable or did not contain usable telemetry.');
+      } else if (fit.stream.length > MAX_STREAM_SAMPLES && payload.provider_activity_id) {
+        pendingOriginals.push({ athlete_id: athlete.id, owner_user_id: athlete.created_by_id,
+          date: payload.date, sport: payload.sport, provider_activity_id: payload.provider_activity_id,
+          bytes: fit.originalBytes || null, sample_count: fit.stream.length });
       }
     } catch (e) {
       summary_only++;
@@ -616,19 +700,32 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
   // Oversize recordings need durable full-file storage before they can be upgraded here.
   let recordings_recovered = 0;
   const recoveredDates = new Set<string>();
-  if (toCreate.length === 0) {
-    for (const { existing, mapped } of [...recoverable.values()].slice(0, 5)) {
-      const key = fileKeys.get(mapped);
-      try {
-        const fit = await downloadCorosFit(accessToken, key.labelId, key.sportType);
-        const patch = { duration_seconds: existing.duration_seconds || mapped.duration_seconds, max_hr: existing.max_hr };
-        if (!fit || fit.stream.length > MAX_STREAM_SAMPLES || !applyFitTelemetry(patch, fit, athlete)) continue;
-        await base44.asServiceRole.entities.WorkoutSession.update(existing.id, patch);
-        recordings_recovered++;
-        recoveredDates.add(existing.date);
-      } catch {
-        error_messages.push('An existing COROS workout could not be upgraded from its original FIT.');
+  for (const { existing, mapped } of [...recoverable.values()].slice(0, 20)) {
+    const key = fileKeys.get(mapped);
+    if (!key) continue;
+    try {
+      const fit = await downloadCorosFit(accessToken, key.labelId, key.sportType);
+      const patch: any = { duration_seconds: existing.duration_seconds || mapped.duration_seconds, max_hr: existing.max_hr };
+      // Oversize recordings are still integrated for load and zones; inlineWorkoutStream
+      // simply declines to persist a stream it cannot store safely.
+      if (!fit || !applyFitTelemetry(patch, fit, athlete)) continue;
+      // A more specific sport from the current vocabulary replaces a legacy "other".
+      if (existing.sport === 'other' && mapped.sport && mapped.sport !== 'other') patch.sport = mapped.sport;
+      if (mapped.provider_activity_id && existing.provider_activity_id !== mapped.provider_activity_id) {
+        patch.provider_activity_id = mapped.provider_activity_id;
+        patch.source_provider = 'coros';
       }
+      await base44.asServiceRole.entities.WorkoutSession.update(existing.id, patch);
+      if (fit.stream.length > MAX_STREAM_SAMPLES && mapped.provider_activity_id) {
+        pendingOriginals.push({ athlete_id: athlete.id, owner_user_id: athlete.created_by_id,
+          date: existing.date, sport: patch.sport || existing.sport,
+          provider_activity_id: mapped.provider_activity_id,
+          bytes: fit.originalBytes || null, sample_count: fit.stream.length });
+      }
+      recordings_recovered++;
+      recoveredDates.add(existing.date);
+    } catch {
+      error_messages.push('An existing COROS workout could not be upgraded from its original FIT.');
     }
   }
   const write = await persistCorosBatches(
@@ -636,6 +733,25 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
     (batch) => base44.asServiceRole.entities.WorkoutSession.bulkCreate(batch),
   );
   error_messages.push(...write.errors);
+  const persistedDates = new Set(write.persisted_dates);
+  const pendingVerifiedDates = pendingOriginals.filter(candidate =>
+    // Existing rows have already been updated and can be verified from storage.
+    recoveredDates.has(candidate.date) || persistedDates.has(candidate.date));
+  const archiveEnabled = env('COROS_FIT_ARCHIVE_WRITES') === 'enabled';
+  const archival = archiveEnabled ? await archiveConfirmedCorosHistory({
+    archive: base44.asServiceRole.entities.WorkoutOriginalRecording,
+    workoutStore: base44.asServiceRole.entities.WorkoutSession,
+  }, pendingVerifiedDates, 3) : {
+    verified: 0, unavailable: 0, deferred: pendingVerifiedDates.length,
+  };
+  if (archival.unavailable) {
+    error_messages.push('Some COROS original recordings could not be verified after saving.');
+  }
+  if (archival.deferred) {
+    error_messages.push(archiveEnabled
+      ? 'Some long COROS originals are awaiting a later sync for archival.'
+      : 'Long COROS original storage is currently disabled.');
+  }
   // Recompute load only for sessions the persistence API actually confirmed.
   if (write.persisted_dates.length || recoveredDates.size) {
     try { await recomputeCTLATLTSB(base44, athlete.id); }
@@ -643,10 +759,12 @@ async function syncHistoricalFor(athlete: any, accessToken: string, base44, look
       error_messages.push('Daily load recomputation failed; sessions remain saved.');
     }
   }
-  errors += write.failed + write.uncertain;
+  errors += write.failed + write.uncertain + archival.unavailable;
   return {
     imported: write.imported, errors, records_found: records.length, duplicates,
-    summary_only, recordings_recovered, write_uncertain: write.uncertain, error_messages,
+    summary_only, recordings_recovered, write_uncertain: write.uncertain,
+    archive_verified: archival.verified, archive_deferred: archival.deferred,
+    archive_unavailable: archival.unavailable, error_messages,
   };
 }
 
@@ -841,11 +959,15 @@ async function handleSyncRecovery(base44) {
 
   try {
     const out = await syncRecoveryFor(athlete, accessToken, base44);
-    await base44.asServiceRole.entities.CorosConnection.update(conn.id, { last_sync_at: new Date().toISOString(), last_error: '' });
-    return Response.json({ success: true, ...out });
+    // Recovery must not erase the last workout sync's archive diagnostic.
+    const incomplete = out.errors > 0 || out.toolErrors.length > 0;
+    return Response.json({
+      ...out,
+      success: !incomplete,
+      outcome: incomplete ? 'partial' : 'completed',
+    });
   } catch (e) {
-    await base44.asServiceRole.entities.CorosConnection.update(conn.id, { last_error: e.message });
-    return Response.json({ error: e.message }, { status: 502 });
+    return Response.json({ error: 'COROS recovery sync could not complete.' }, { status: 502 });
   }
 }
 

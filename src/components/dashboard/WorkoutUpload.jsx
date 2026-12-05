@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { SPORT_OPTIONS } from "@/lib/sportCatalog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -27,18 +28,26 @@ export default function WorkoutUpload({ athleteId, onUploaded }) {
     setUploading(true);
     setStatus(null);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      // Recordings are personal athlete data: stored privately, never as a public link.
+      const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file });
       const res = await base44.functions.invoke("ingestWorkoutFile", {
         athlete_id: athleteId,
-        file_url,
+        file_uri,
         file_name: file.name,
         sport,
         date,
       });
-      if (res.data?.error) {
-        setStatus({ type: "error", message: res.data.error });
+      if (!res.data?.success || res.data?.error) {
+        setStatus({ type: "error", message: res.data?.error || "Import was not confirmed." });
       } else {
-        setStatus({ type: "success", message: "Workout ingested successfully." });
+        const archived = res.data.original_recording_archive;
+        const note = archived === "verified"
+          ? " Original recording saved and verified in full."
+          : archived === "unavailable"
+            ? " Full original recording was not archived; use the saved file reference or attach the original in Workout Detail."
+            : "";
+        setStatus({ type: archived === "unavailable" ? "warning" : "success",
+          message: `Workout imported.${note}` });
         setFile(null);
         onUploaded();
       }
@@ -54,8 +63,8 @@ export default function WorkoutUpload({ athleteId, onUploaded }) {
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
-            <Label>File (.fit or .csv)</Label>
-            <Input type="file" accept=".fit,.csv,application/vnd.ant.fit,application/octet-stream" onChange={(e) => setFile(e.target.files?.[0] || null)} required />
+            <Label>File (.fit, .tcx or .csv)</Label>
+            <Input type="file" accept=".fit,.tcx,.csv,application/vnd.ant.fit,application/octet-stream,application/xml,text/xml" onChange={(e) => setFile(e.target.files?.[0] || null)} required />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -63,12 +72,9 @@ export default function WorkoutUpload({ athleteId, onUploaded }) {
               <Select value={sport} onValueChange={setSport}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="running">Running</SelectItem>
-                  <SelectItem value="cycling">Cycling</SelectItem>
-                  <SelectItem value="swimming">Swimming</SelectItem>
-                  <SelectItem value="strength">Strength</SelectItem>
-                  <SelectItem value="triathlon">Triathlon</SelectItem>
-                  <SelectItem value="other">Other</SelectItem>
+                  {SPORT_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -81,7 +87,7 @@ export default function WorkoutUpload({ athleteId, onUploaded }) {
             {uploading ? "Processing..." : "Upload"}
           </Button>
           {status && (
-            <p className={`text-sm ${status.type === "error" ? "text-destructive" : "text-success"}`}>{status.message}</p>
+            <p role="status" className={`text-sm ${status.type === "error" ? "text-destructive" : status.type === "warning" ? "text-amber-700 dark:text-amber-400" : "text-success"}`}>{status.message}</p>
           )}
         </form>
       </CardContent>

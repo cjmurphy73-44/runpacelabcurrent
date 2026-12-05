@@ -95,18 +95,62 @@ export function compareMatchedEffort(
     required_per_window: 3, required_distinct_days_per_window: 3,
     matching: 'within_5_bpm_and_20_percent_duration',
   };
-  const olderMedian = median(matchedOlder.map(r => r.metric));
-  const recentMedian = median(matchedRecent.map(r => r.metric));
+  // Give each date one vote. Match within this athlete at similar HR and
+  // elapsed duration before comparing output. Keeping the anchored cohort
+  // alone could otherwise compare opposite ends of a 10 bpm band.
+  const distinctDates = (group: typeof candidates) => {
+    const sorted = [...group].sort((a, b) =>
+      Math.abs(a.hr - anchorHr) - Math.abs(b.hr - anchorHr) ||
+      Math.abs(a.minutes - anchorDuration) - Math.abs(b.minutes - anchorDuration) ||
+      a.date.localeCompare(b.date) || a.metric - b.metric,
+    );
+    const byDate = new Map<string, typeof candidates[number]>();
+    for (const row of sorted) if (!byDate.has(row.date)) byDate.set(row.date, row);
+    return [...byDate.values()];
+  };
+  const prior = distinctDates(matchedOlder);
+  const later = distinctDates(matchedRecent);
+  const possible = prior.flatMap(a => later.flatMap(b => {
+    const hrGap = Math.abs(a.hr - b.hr);
+    const durationGap = Math.abs(a.minutes - b.minutes) / Math.max(a.minutes, b.minutes);
+    return hrGap <= 3 && durationGap <= 0.1 ? [{ a, b, hrGap, durationGap }] : [];
+  })).sort((a, b) => a.hrGap - b.hrGap || a.durationGap - b.durationGap ||
+    a.a.date.localeCompare(b.a.date) || a.b.date.localeCompare(b.b.date));
+  const usedOlder = new Set<string>();
+  const usedRecent = new Set<string>();
+  const pairs: typeof possible = [];
+  for (const pair of possible) {
+    if (usedOlder.has(pair.a.date) || usedRecent.has(pair.b.date)) continue;
+    usedOlder.add(pair.a.date);
+    usedRecent.add(pair.b.date);
+    pairs.push(pair);
+  }
+  if (pairs.length < 3) return {
+    state: 'insufficient_comparable_sessions' as const, sport, metric,
+    reason: 'insufficient_matched_dates', matched_pairs: pairs.length,
+    older_candidates: matchedOlder.length, recent_candidates: matchedRecent.length,
+    required_distinct_days_per_window: 3,
+  };
+  const olderMedian = median(pairs.map(pair => pair.a.metric));
+  const recentMedian = median(pairs.map(pair => pair.b.metric));
+  const pairChanges = pairs.map(pair => (pair.b.metric / pair.a.metric - 1) * 100);
   return {
     state: 'descriptive_only' as const, sport, metric,
     reference_day: referenceDay,
     matching: { average_hr_bpm: rounded(anchorHr), duration_minutes: rounded(anchorDuration),
-      hr_tolerance_bpm: 5, duration_tolerance_percent: 20 },
-    older: { sessions: matchedOlder.length, distinct_days: olderDates,
+      hr_tolerance_bpm: 5, duration_tolerance_percent: 20,
+      paired_hr_tolerance_bpm: 3, paired_duration_tolerance_percent: 10 },
+    older: { sessions: pairs.length, distinct_days: pairs.length,
       median_metric: rounded(olderMedian), age_days: '28_to_56' },
-    recent: { sessions: matchedRecent.length, distinct_days: recentDates,
+    recent: { sessions: pairs.length, distinct_days: pairs.length,
       median_metric: rounded(recentMedian), age_days: '0_to_21' },
     relative_change_percent: rounded((recentMedian / olderMedian - 1) * 100),
+    paired_change: {
+      count: pairs.length,
+      median_percent: rounded(median(pairChanges)),
+      min_percent: rounded(Math.min(...pairChanges)),
+      max_percent: rounded(Math.max(...pairChanges)),
+    },
     uncertainty: [
       'Association only; this does not establish adaptation or causal improvement.',
       'Terrain, environmental conditions, sensor error, session structure and fatigue were not controlled.',

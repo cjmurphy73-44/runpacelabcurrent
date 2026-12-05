@@ -7,7 +7,7 @@ export function workoutLoadPresentation(workout) {
   const stress = Number(workout?.session_tss);
   const validStress = Number.isFinite(stress) && stress > 0;
   const label = source === "stream"
-    ? "Measured recording"
+    ? "Stream-derived load"
     : source === "summary"
       ? "Estimated from summary"
       : !validLoad && validStress ? "Training stress estimate" : "Source unverified";

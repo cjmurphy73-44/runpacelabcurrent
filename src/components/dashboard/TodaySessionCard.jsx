@@ -1,138 +1,145 @@
 import React from "react";
-import { Link } from "react-router-dom";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {Link} from "react-router-dom";
+import {Button} from "@/components/ui/button";
+import {Card,CardContent} from "@/components/ui/card";
 import ZoneBadge from "@/components/ui/ZoneBadge";
-import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
-import { useFitness } from "@/context/FitnessContext";
-import { CalendarDays, Moon, Info } from "lucide-react";
+import {ArrowRight,CalendarDays,ChevronDown,Moon} from "lucide-react";
 import moment from "moment";
-import { useCoachInjurySignal } from "@/hooks/useCoachInjurySignal";
+import {useCoachInjurySignal} from "@/hooks/useCoachInjurySignal";
 import CoachHoldCard from "@/components/dashboard/CoachHoldCard";
+import {useFitness} from "@/context/FitnessContext";
+import {observeTodayHrv} from "@/lib/todayRecoveryEvidence";
 import TodayFocusLine from "@/components/dashboard/TodayFocusLine";
-import { observeTodayHrv } from "@/lib/todayRecoveryEvidence";
+import {presentSavedSteps,presentSessionTitle} from "@/lib/sessionPrescriptionPresentation";
 
-const SESSION_STATUS = {
-  completed: "Completed",
-  partial: "Partially completed",
-  excess: "Completed above plan",
-  skipped: "Skipped",
-};
+const SESSION_STATUS={completed:"Completed",partial:"Partially completed",
+ excess:"Completed above plan",skipped:"Skipped"};
+const trueZone=value=>/^(?:z(?:one)?[\s_-]?[1-5])$/i.test(String(value||"").trim());
+function splitPace(value){
+ if(typeof value!=="string")return {primary:null,secondary:null};
+ const match=value.trim().match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+ return match?{primary:match[1].trim(),secondary:match[2].trim()}:
+  {primary:value.trim()||null,secondary:null};
+}
 
-
-export default function TodaySessionCard({ athlete, schedule }) {
-  const { biometricTelemetry } = useFitness() || {};
-  const injury = useCoachInjurySignal(athlete.id);
-  const today = moment().format("YYYY-MM-DD");
-  const todaysSessions = schedule?.sessions.filter(item => item.date === today) ?? [];
-  const session = todaysSessions.find(item => !SESSION_STATUS[item.status]) ?? todaysSessions[0];
-  const plan = schedule?.plan;
-  const workoutId = session && schedule?.workoutBySession[session.id];
-  const status = SESSION_STATUS[session?.status];
-
-  const recoveryObservation = observeTodayHrv(biometricTelemetry, today);
-  // A running restriction covers the common running variants, not cycling/swimming.
-  const isRunning = ["running", "trail_running", "treadmill_running", "trail running", "treadmill running"].includes(
-    String(session?.sport ?? "").trim().toLowerCase()
-  );
-  // Pace zones in the plan are running-derived, so only apply them to running sessions.
-  const paceZone = isRunning ? plan?.pace_zones?.find((z) => z.zone === session?.prescribed_intensity_zone) : null;
-  // A coach hold pauses running: the run day is replaced by the hold card, which shows
-  // why it is on, lets the athlete read the coach's own words and clear it in one tap.
-  // Unknown coach status is not clearance to display an executable run target.
-  const runOnHold = isRunning && !status &&
-    (injury.level === "hold" || injury.loading || injury.unavailable);
-
-  return (
-    <Card className="h-full border-border shadow-sm">
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-heading">Today's session</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <CoachHoldCard
-          injury={injury}
-          hideWhenNone
-          swappedLabel={
-            runOnHold
-              ? (injury.level === "hold" ? "Today's planned run is paused. Follow your individual clinical or coaching restrictions; cross-training is not automatically cleared." : "Running restrictions could not be verified. Review your coaching status before following this session.")
-              : "A running hold is recorded. Check current restrictions with your coach or clinician before resuming or substituting training."
-          }
-        />
-
-        {!schedule ? (
-          <p role="status" className="text-sm text-muted-foreground">Could not load today’s session.</p>
-        ) : !plan ? (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <CalendarDays className="h-6 w-6 shrink-0 text-primary" aria-hidden="true" />
-              <p className="text-sm text-muted-foreground">No active training plan yet.</p>
-            </div>
-            <Button asChild variant="outline" size="sm" className="min-h-11"><Link to="/plan">Open training plans</Link></Button>
-          </div>
-        ) : session && !runOnHold ? (
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-2xl font-heading font-bold capitalize">{session.sport}</h3>
-              <ZoneBadge zone={session.prescribed_intensity_zone} />
-              {status && <span className="text-sm font-medium text-muted-foreground">{status}</span>}
-            </div>
-            <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-              <div>
-                <p className="text-muted-foreground text-xs">Duration</p>
-                <p className="font-medium">{session.prescribed_duration_minutes} min</p>
-              </div>
-              {paceZone?.pace_range && (
-                <div>
-                  <p className="text-muted-foreground text-xs">Target Pace</p>
-                  <p className="font-medium">{paceZone.pace_range}</p>
-                </div>
-              )}
-              {paceZone?.hr_range && (
-                <div>
-                  <p className="text-muted-foreground text-xs">Target HR</p>
-                  <p className="font-medium">{paceZone.hr_range}</p>
-                </div>
-              )}
-              {session.target_power != null && !isRunning && (
-                <div>
-                  <p className="text-muted-foreground text-xs">Target Power</p>
-                  <p className="font-medium">{session.target_power} W</p>
-                </div>
-              )}
-            </div>
-            {session.rationale_text && <p className="text-sm text-muted-foreground">{session.rationale_text}</p>}
-            {workoutId && <Link to={`/workouts/${workoutId}`} className="inline-flex min-h-11 items-center text-sm font-medium hover:underline">Review completed workout</Link>}
-            {!status && !injury.loading && !injury.unavailable && injury.level === "none" && (
-              <TodayFocusLine athlete={athlete} today={today} />
-            )}
-          </div>
-        ) : !session ? (
-          <div className="flex items-center gap-3 py-2">
-            <Moon className="w-8 h-8 text-primary" />
-            <div>
-              <p className="font-heading font-bold text-lg">Rest Day</p>
-              <p className="text-sm text-muted-foreground">No session is scheduled for today. This does not establish a recovery need or training clearance.</p>
-            </div>
-          </div>
-        ) : null}
-
-        {recoveryObservation.state === "descriptive_only" && (
-          <Alert>
-            <Info className="w-4 h-4" aria-hidden="true" />
-            <AlertTitle>Recorded recovery observation</AlertTitle>
-            <AlertDescription>
-              HRV {recoveryObservation.hrvMs} ms on {recoveryObservation.observedOn} ({recoveryObservation.source}),
-              { " " }{recoveryObservation.percentVsRecordedBaseline >= 0 ? "+" : ""}{recoveryObservation.percentVsRecordedBaseline}%
-              versus {recoveryObservation.baselineDays} earlier same-source recorded days.
-              { " " }{recoveryObservation.message}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {todaysSessions.length > 1 && (
-          <Link to="/calendar" className="inline-flex min-h-11 items-center text-sm font-medium hover:underline">View all {todaysSessions.length} sessions in Calendar</Link>
-        )}
-      </CardContent>
-    </Card>
-  );
+export default function TodaySessionCard({athlete,schedule}){
+ const {biometricTelemetry}=useFitness()||{};
+ const injury=useCoachInjurySignal(athlete.id);
+ const today=moment().format("YYYY-MM-DD");
+ const todaysSessions=schedule?.sessions?.filter(item=>item.date===today)??[];
+ const session=todaysSessions.find(item=>!SESSION_STATUS[item.status])??todaysSessions[0];
+ const plan=schedule?.plan;
+ const workoutId=session&&schedule?.workoutBySession?.[session.id];
+ const status=SESSION_STATUS[session?.status];
+ const sportKey=String(session?.sport||"").toLowerCase().replace(/[\s_-]/g,"");
+ const isRunning=sportKey.includes("running")||sportKey.startsWith("run")||
+  sportKey.includes("trailrun")||sportKey.includes("treadmill");
+ const zone=session?.prescribed_intensity_zone;
+ const paceZone=isRunning?plan?.pace_zones?.find(z=>z.zone===zone):null;
+ const targetPace=splitPace(paceZone?.pace_range);
+ const coachStatusUnknown=Boolean(injury.loading||injury.unavailable);
+ const runOnHold=isRunning&&!status&&(injury.level==="hold"||coachStatusUnknown);
+ const recoveryObservation=observeTodayHrv(biometricTelemetry,today);
+ const plannedRest=Boolean(session&&(String(session.sport).toLowerCase()==="rest"||
+   session.session_type==="rest"));
+ const descriptiveZone=zone&&!trueZone(zone)?String(zone):null;
+ const steps=presentSavedSteps(session);
+ return <Card className="border-border shadow-sm">
+  <CardContent className="space-y-3 p-4 sm:space-y-4 sm:p-5">
+   <div className="flex flex-wrap items-center justify-between gap-2">
+    <h2 className="font-heading text-xs font-bold uppercase tracking-[0.12em] text-primary">Today’s session</h2>
+    <Link to="/calendar" className="inline-flex min-h-9 items-center gap-1 text-xs font-semibold text-muted-foreground hover:text-primary">
+     Week view <ArrowRight className="h-3.5 w-3.5" aria-hidden="true"/>
+    </Link>
+   </div>
+   <CoachHoldCard injury={injury} hideWhenNone swappedLabel={runOnHold&&!coachStatusUnknown?
+      "Running is on hold. Your planned session has not been changed. Review the coach restriction before training.":
+      "A running restriction is active. Check with your coach before resuming running."}/>
+   {runOnHold&&coachStatusUnknown&&<p role="status" className="text-sm text-muted-foreground">
+    Running restrictions could not be verified. Review your coaching status before following this session.
+   </p>}
+   {!schedule?<p role="status" className="text-sm text-muted-foreground">Could not verify today’s planned session.</p>:
+   !plan?<div className="flex flex-wrap items-center justify-between gap-3">
+    <p className="text-sm text-muted-foreground">No active training plan yet.</p>
+    <Button asChild variant="outline" size="sm" className="min-h-10"><Link to="/plan">Open training plans</Link></Button>
+   </div>:
+   plannedRest?<div className="flex items-center gap-3 py-1">
+    <Moon className="h-6 w-6 shrink-0 text-primary" aria-hidden="true"/>
+    <div><p className="font-heading font-semibold">Planned rest</p>
+     <p className="text-sm text-muted-foreground">Your saved plan explicitly schedules rest today.</p></div>
+   </div>:
+   session&&!runOnHold?<div className="space-y-3">
+    <div className="min-w-0">
+     <div className="flex flex-wrap items-center gap-2">
+      <h3 className="font-heading text-xl font-bold capitalize tracking-tight sm:text-2xl">{session.sport}</h3>
+      {trueZone(zone)&&<ZoneBadge zone={zone}/>}
+      {status&&<span className="text-xs font-medium text-muted-foreground">{status}</span>}
+     </div>
+     {descriptiveZone&&<p className="mt-1 break-words text-sm font-medium leading-snug text-muted-foreground">{presentSessionTitle(session)}</p>}
+    </div>
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 text-sm sm:grid-cols-3">
+     <div className="min-w-0"><dt className="text-xs text-muted-foreground">Duration</dt>
+       <dd className="mt-0.5 font-heading text-lg font-semibold tabular-nums">
+         {Number.isFinite(session.prescribed_duration_minutes)?`${session.prescribed_duration_minutes} min`:"Not specified"}
+       </dd></div>
+     {targetPace.primary&&<div className="min-w-0">
+       <dt className="text-xs text-muted-foreground">Target pace</dt>
+       <dd className="mt-0.5 break-words font-semibold tabular-nums">{targetPace.primary}</dd>
+     </div>}
+     {paceZone?.hr_range&&<div className="min-w-0">
+       <dt className="text-xs text-muted-foreground">Target HR</dt>
+       <dd className="mt-0.5 break-words font-semibold tabular-nums">{paceZone.hr_range}</dd>
+     </div>}
+     {session.target_power!=null&&!isRunning&&<div className="min-w-0">
+       <dt className="text-xs text-muted-foreground">Target power</dt>
+       <dd className="mt-0.5 font-semibold tabular-nums">{session.target_power} W</dd>
+     </div>}
+    </dl>
+    {steps.state==="available"&&<section aria-label="Saved session structure" className="rounded-lg border border-border bg-secondary/20 p-3 space-y-2">
+      <p className="text-xs font-semibold">Session structure</p>
+      <ol className="space-y-1.5">{steps.steps.map((step,i)=><li key={step.key} className="flex items-start gap-2 text-xs">
+       <span className="w-4 shrink-0 font-mono tabular-nums text-muted-foreground">{i+1}.</span>
+       <span className="min-w-0 flex-1"><strong>{step.name}</strong>{step.description&&<span className="block break-words text-muted-foreground">{step.description}</span>}</span>
+       <span className="shrink-0 font-medium tabular-nums">{step.duration}</span>
+      </li>)}</ol>
+     </section>}
+    {steps.state==="unavailable"&&<p className="text-xs text-muted-foreground">The saved step structure could not be verified. Check the full plan for details.</p>}
+    {session.rationale_text&&<div className="space-y-1">
+      <p className="text-xs font-semibold">Purpose of this session</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{session.rationale_text}</p>
+    </div>}
+    <div className="flex flex-wrap items-center gap-3">
+     {!status&&<Button asChild size="sm" className="min-h-10">
+       <Link to="/plan">View session plan <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true"/></Link>
+     </Button>}
+     {workoutId&&<Link to={`/workouts/${encodeURIComponent(workoutId)}`}
+       className="inline-flex min-h-10 items-center text-sm font-semibold text-primary hover:underline">Review completed workout</Link>}
+    </div>
+    {(targetPace.secondary||(!status&&!injury.loading&&!injury.unavailable&&injury.level==="none"))&&
+      <details className="group border-t border-border pt-2">
+       <summary className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        More session context <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true"/>
+       </summary>
+       {targetPace.secondary&&<p className="mt-2 text-xs text-muted-foreground">Alternative pace units: {targetPace.secondary}</p>}
+       {!status&&!injury.loading&&!injury.unavailable&&injury.level==="none"&&
+         <TodayFocusLine athlete={athlete} today={today}/>}
+      </details>}
+   </div>:
+   !session?<div className="flex items-center gap-3 py-1">
+     <CalendarDays className="h-6 w-6 shrink-0 text-primary" aria-hidden="true"/>
+     <div><p className="font-heading font-semibold">No session scheduled</p>
+       <p className="text-sm text-muted-foreground">This does not confirm a prescribed rest day.</p></div>
+   </div>:null}
+   {recoveryObservation.state==="descriptive_only"&&<div className="rounded-md border p-3 text-xs text-muted-foreground">
+    <p className="font-medium text-foreground">Recorded recovery observation</p>
+    <p>HRV {recoveryObservation.hrvMs} ms on {recoveryObservation.observedOn} ({recoveryObservation.source}),
+     {" "}{recoveryObservation.percentVsRecordedBaseline>=0?"+":""}{recoveryObservation.percentVsRecordedBaseline}%
+     {" "}versus {recoveryObservation.baselineDays} earlier same-source days.</p>
+    <p>{recoveryObservation.message}</p>
+   </div>}
+   {todaysSessions.length>1&&<Link to="/calendar" className="inline-flex min-h-10 items-center text-sm font-medium text-primary hover:underline">
+    View all {todaysSessions.length} sessions in Calendar
+   </Link>}
+  </CardContent>
+ </Card>;
 }
