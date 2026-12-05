@@ -71,29 +71,59 @@ export function computeNgpSeries(stream: Array<{
   return series;
 }
 
+/**
+ * Efficiency = integrated workload / integrated heart rate over the same
+ * observed seconds. Drift = 100 × (1 − second-half efficiency / first-half
+ * efficiency). Workload is grade-adjusted m/s for running or watts for
+ * cycling. Compare equal elapsed halves after warmup. Coverage thresholds are
+ * product evidence gates, not medical or physiological thresholds.
+ */
 export function computeDecouplingAndEF(
   ngpSeries: StreamPoint[],
   durationMinutes: number,
-  avgHrFallback?: number,
+  _avgHrFallback?: number,
 ): { aerobic_decoupling: number | null; efficiency_factor: number | null; avg_ngp: number | null } {
-  const avgNgp = averageValues(ngpSeries.map((p) => p.ngp));
-  const avgHr = averageValues(ngpSeries.map((p) => p.hr)) ?? avgHrFallback ?? null;
-  const overallEF = avgNgp && avgHr ? Math.round((avgNgp / avgHr) * 10000) / 10000 : null;
-
-  if (durationMinutes < MIN_DECOUPLING_DURATION_MIN) {
-    return { aerobic_decoupling: null, efficiency_factor: overallEF, avg_ngp: avgNgp };
+  const avgNgp = averageValues(ngpSeries.map(point => Number.isFinite(point.ngp) ? point.ngp : null));
+  const empty = { aerobic_decoupling: null, efficiency_factor: null, avg_ngp: avgNgp };
+  const duration = durationMinutes * 60;
+  if (!Number.isFinite(duration) || duration <= 0) return empty;
+  const midpoint = (duration + WARMUP_SECONDS) / 2;
+  const windows = [
+    { start: 0, end: duration, seconds: 0, workload: 0, heartRate: 0 },
+    { start: WARMUP_SECONDS, end: midpoint, seconds: 0, workload: 0, heartRate: 0 },
+    { start: midpoint, end: duration, seconds: 0, workload: 0, heartRate: 0 },
+  ];
+  if (ngpSeries.some((point, index) => !Number.isFinite(point.time) || point.time < 0 ||
+      (index > 0 && point.time <= ngpSeries[index - 1].time))) return empty;
+  const valid = (point: StreamPoint) => Number.isFinite(point.ngp) && point.ngp >= 0 &&
+    typeof point.hr === 'number' && Number.isFinite(point.hr) && point.hr >= 30 && point.hr <= 250;
+  for (let index = 1; index < ngpSeries.length; index++) {
+    const a = ngpSeries[index - 1], b = ngpSeries[index];
+    const gap = b.time - a.time;
+    if (gap > 5 || !valid(a) || !valid(b)) continue;
+    for (const window of windows) {
+      const low = Math.max(a.time, window.start);
+      const high = Math.min(b.time, window.end);
+      if (high <= low) continue;
+      const fraction = ((low + high) / 2 - a.time) / gap;
+      const seconds = high - low;
+      window.seconds += seconds;
+      window.workload += (a.ngp + (b.ngp - a.ngp) * fraction) * seconds;
+      window.heartRate += (a.hr! + (b.hr! - a.hr!) * fraction) * seconds;
+    }
   }
-  const active = ngpSeries.filter((p) => p.time > WARMUP_SECONDS && p.hr);
-  if (active.length < 10) {
-    return { aerobic_decoupling: null, efficiency_factor: overallEF, avg_ngp: avgNgp };
-  }
-  const mid = Math.floor(active.length / 2);
-  const half1 = active.slice(0, mid);
-  const half2 = active.slice(mid);
-  const ef1 = (averageValues(half1.map((p) => p.ngp)) as number) / (averageValues(half1.map((p) => p.hr)) as number);
-  const ef2 = (averageValues(half2.map((p) => p.ngp)) as number) / (averageValues(half2.map((p) => p.hr)) as number);
-  const decoupling = ef1 ? Math.round(((ef1 - ef2) / ef1) * 10000) / 100 : null;
-  return { aerobic_decoupling: decoupling, efficiency_factor: overallEF, avg_ngp: avgNgp };
+  const ratio = (window: typeof windows[number]) =>
+    window.end > window.start && window.seconds >= 0.8 * (window.end - window.start) &&
+    window.workload > 0 && window.heartRate > 0 ? window.workload / window.heartRate : null;
+  const overall = ratio(windows[0]);
+  const first = durationMinutes >= MIN_DECOUPLING_DURATION_MIN ? ratio(windows[1]) : null;
+  const second = first !== null ? ratio(windows[2]) : null;
+  return {
+    avg_ngp: avgNgp,
+    efficiency_factor: overall === null ? null : Number(overall.toFixed(4)),
+    aerobic_decoupling: first === null || second === null ? null :
+      Number(((1 - second / first) * 100).toFixed(2)),
+  };
 }
 
 export function calcRTSS(durationSeconds: number, avgNgp: number, ftPaceMs: number): number {

@@ -36,7 +36,7 @@ function fixture(appId, { settings = {}, customer = null, seen = false } = {}) {
     asServiceRole: { entities: { User: { get: async () => ({ id: 'athlete' }) }, Subscription: subscription, WebhookEvent: events } },
   };
   return {
-    subscription, fetch,
+    subscription, fetch, events,
     async invoke(name, payload, signatureSecret) {
       const module = { exports: {} };
       runInNewContext(handlers[name], {
@@ -82,7 +82,7 @@ describe('billing release isolation', () => {
   it('uses only configured test billing on private staging and binds checkout to the session and app', async () => {
     const f = fixture(stage, { settings: {
       STRIPE_PUBLIC_CHECKOUT: 'enabled', STRIPE_TEST_SECRET_KEY: undefined,
-      STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_TEST_WEBHOOK_SECRET: undefined,
+      STRIPE_SECRET_KEY: 'sk_test_fixture',
     } });
     expect((await f.invoke('stripeCheckout', { plan: 'pro' })).status).toBe(503);
     expect((await fixture(stage, { settings: { STRIPE_TEST_SECRET_KEY: 'sk_live_fixture' } }).invoke('stripeTestCheckout', {})).status).toBe(503);
@@ -95,6 +95,17 @@ describe('billing release isolation', () => {
     expect(options.body.get('success_url')).toMatch(/^https:\/\/train-pace-lab-copy-8591c758\.base44\.app\//);
   });
 
+  it('reports staging readiness without contacting Stripe and blocks checkout without a signing secret', async () => {
+    const f = fixture(stage, { settings: { STRIPE_TEST_WEBHOOK_SECRET: undefined } });
+    const status = await f.invoke('stripeTestCheckout', { action: 'status' });
+    expect(status.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await status.json()).toEqual({
+      available: false, checkout_configured: true, webhook_configured: false,
+    });
+    expect((await f.invoke('stripeTestCheckout', {})).status).toBe(503);
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
   it('rejects Stripe test events in production even if test secrets are configured', async () => {
     const f = fixture(prod);
     for (const secret of [config.STRIPE_TEST_WEBHOOK_SECRET, config.STRIPE_WEBHOOK_SECRET]) {
@@ -102,6 +113,24 @@ describe('billing release isolation', () => {
     }
     expect(f.fetch).not.toHaveBeenCalled();
     expect(f.subscription.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a validly signed webhook if the durable replay ledger cannot be read', async () => {
+    const f = fixture(stage);
+    f.events.filter.mockRejectedValueOnce(new Error('ledger backend offline'));
+    const response = await f.invoke('stripeWebhook', stripeEvent(stage, false), config.STRIPE_TEST_WEBHOOK_SECRET);
+    expect(response.status).toBe(503);
+    expect(f.subscription.create).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge a successfully provisioned entitlement when event logging fails', async () => {
+    const f = fixture(stage);
+    f.fetch.mockResolvedValue(Response.json(stripeSubscription));
+    f.events.create.mockRejectedValueOnce(new Error('ledger backend offline'));
+    const response = await f.invoke('stripeWebhook', stripeEvent(stage, false), config.STRIPE_TEST_WEBHOOK_SECRET);
+    expect(response.status).toBe(503);
+    expect(f.subscription.create).toHaveBeenCalledTimes(1);
   });
 
   it('grants a staged paid entitlement only for the exact paid checkout and subscription', async () => {

@@ -2,6 +2,7 @@
 import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
+import RecoveryEvidenceCard from "@/components/recovery/RecoveryEvidenceCard";
 import RecoveryUpload from "@/components/recovery/RecoveryUpload";
 import RecoveryOcrDropzone from "@/components/recovery/RecoveryOcrDropzone";
 import BiometricLogForm from "@/components/dashboard/BiometricLogForm";
@@ -14,6 +15,7 @@ export default function RecoveryCenterView({ athleteId }) {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
+      <RecoveryEvidenceCard athleteId={athleteId} />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
         <RecoveryOcrDropzone athleteId={athleteId} />
         <RecoveryUpload athleteId={athleteId} />

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { SPORT_VALUES, sportLabel } from "@/lib/sportCatalog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +10,7 @@ import { Image } from "@/components/ui/image";
 import { AlertTriangle, Loader2, CheckCircle2 } from "lucide-react";
 import { sanitize as sanitizeSession } from "@/lib/telemetry/TelemetryParser";
 
-const SPORTS = ["running", "cycling", "swimming", "strength", "triathlon", "other"];
+const SPORTS = SPORT_VALUES;
 
 const FIELDS = [
   { key: "sport", label: "Activity", type: "select" },
@@ -144,7 +145,7 @@ export default function OcrVerificationModal({ open, image_url, parsed, athleteI
                       </SelectTrigger>
                       <SelectContent>
                         {SPORTS.map((s) => (
-                          <SelectItem key={s} value={s} className="capitalize">{s}</SelectItem>
+                          <SelectItem key={s} value={s}>{sportLabel(s)}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>

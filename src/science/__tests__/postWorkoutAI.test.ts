@@ -18,6 +18,11 @@ function client(saved = null) {
       create: vi.fn(async data => (stored = { ...data, id: 'feedback-id' })),
     },
     CoachMessage: { create: vi.fn(async () => ({ id: 'coach-message' })) },
+    // Durable AI spend ledger: an empty ledger lets the evaluation claim its slot.
+    AiUsageEvent: {
+      filter: vi.fn(async () => []),
+      create: vi.fn(async (data) => ({ ...data, id: 'usage-id' })),
+    },
   };
   return { asServiceRole: { integrations: { Core: { InvokeLLM } }, entities } };
 }
@@ -44,6 +49,29 @@ describe('post-workout AI evaluation reuse', () => {
     expect(sendAthletePush).toHaveBeenCalledTimes(1);
   });
 
+  it('does not fabricate an intensity classification from a summary-only workout',async()=>{
+    const base44=client();
+    const workout={id:'workout',athlete_id:'private-athlete',sport:'cycling',
+      duration_minutes:60,distance_km:24,avg_hr:null,session_trimp:40,
+      load_source:'summary',load_coverage_pct:0};
+    const result=await runPostWorkoutEvaluation(base44,workout.id,workout.athlete_id,workout);
+    expect(result.feedback.intensity).toBeUndefined();
+    const prompt=base44.asServiceRole.integrations.Core.InvokeLLM.mock.calls[0][0].prompt;
+    expect(prompt).toContain('estimated from session-average heart rate, not measured time in zone');
+    expect(prompt).toContain('Cycling power-only files cannot establish HR intensity');
+    expect(prompt).toContain('Avg HR: not recorded');
+    expect(prompt).not.toContain('undefined');
+  });
+  it('permits tentative classification only with reported adequate HR stream coverage',async()=>{
+    const base44=client();
+    const workout={id:'workout',athlete_id:'private-athlete',sport:'running',
+      duration_minutes:50,avg_hr:142,session_trimp:60,
+      load_source:'stream',load_coverage_pct:95};
+    const result=await runPostWorkoutEvaluation(base44,workout.id,workout.athlete_id,workout);
+    expect(result.feedback.intensity).toBe('easy');
+    const prompt=base44.asServiceRole.integrations.Core.InvokeLLM.mock.calls[0][0].prompt;
+    expect(prompt).toContain('95% HR coverage; original archival readback unverified');
+  });
   it('uses the attached recording as the evidence key and reuses the resulting insight', async () => {
     const sha256 = 'a'.repeat(64);
     const workout = { id: 'workout', athlete_id: 'private-athlete', original_recording_sha256: sha256 };

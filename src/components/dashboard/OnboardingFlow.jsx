@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { linkAthleteProfile } from "@/lib/profileLinkage";
+import { ensureProfileLinked, linkAthleteProfile } from "@/lib/profileLinkage";
+import { resolveHomeAthleteProfile } from "@/lib/resolveHomeAthleteProfile";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Sparkles, ArrowLeft, ArrowRight, ShieldCheck } from "lucide-react";
@@ -111,23 +112,19 @@ export default function OnboardingFlow({ onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (saving) return;
     if (step < LAST_STEP) { goNext(); return; }
     if (!derived) { setError(baselineHint); return; }
     if (!form.first_name || !form.last_name) { setError("First and last name are required."); return; }
     setSaving(true); setError("");
     try {
-      // Duplicate guard: if a profile already exists for this user (e.g. a prior onboarding
-      // succeeded but the dashboard errored and re-showed this form), re-link to it instead
-      // of creating a second profile. This is the exact path that previously produced
-      // half a dozen duplicate stubs for one athlete.
-      const existing = user?.id ? await base44.entities.AthleteProfile.filter({ created_by_id: user.id }, "-updated_date", 50) : [];
-      const owned = existing.find((p) => p.created_by_id === user?.id) || existing[0];
-      if (owned) {
-        await linkAthleteProfile(owned.id);
-        try { base44.analytics.track({ eventName: "onboarding_complete", properties: { mode: "relink" } }); } catch {}
-        onCreated(owned);
+      const { profile: existingProfile, canBeginOnboarding } = await resolveHomeAthleteProfile(base44.entities.AthleteProfile, user);
+      if (existingProfile) {
+        await ensureProfileLinked(user, existingProfile);
+        onCreated(existingProfile);
         return;
       }
+      if (!canBeginOnboarding) throw new Error("Athlete profile unresolved");
       const consts = TIER_CONSTS[form.tier];
       const age = form.age ? Number(form.age) : ageFromDob(form.dob);
       const profile = await base44.entities.AthleteProfile.create({

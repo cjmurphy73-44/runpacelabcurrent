@@ -1,0 +1,55 @@
+{
+  "name": "AthleteUpload",
+  "type": "object",
+  "description": "Binds a privately stored upload (file_uri) to the one athlete allowed to use it. Created by base44/shared/privateFiles.ts the first time a backend function accepts a file_uri, so a later caller presenting someone else's upload reference is rejected instead of having it parsed, OCR'd or attached to their own record. Service-role only.",
+  "properties": {
+    "athlete_id": {
+      "type": "string",
+      "description": "References AthleteProfile.id that owns this upload"
+    },
+    "file_uri": {
+      "type": "string",
+      "description": "Private storage reference returned by UploadPrivateFile"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "workout_file",
+        "workout_screenshot",
+        "recovery_screenshot"
+      ],
+      "description": "What the upload is used for, so the same file cannot be re-purposed across capabilities"
+    },
+    "uploaded_by_user_id": {
+      "type": "string",
+      "description": "References User.id that presented the upload"
+    }
+  },
+  "required": [
+    "athlete_id",
+    "file_uri",
+    "kind"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

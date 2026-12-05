@@ -48,11 +48,8 @@ export function usePlannedActualReconciliation(athleteId, activePlanId, onSchedu
       if (workoutId) setLinkedWorkoutId(workoutId);
       void onScheduleChanged?.(athleteId);
       await load();
-      // A recorded deviation is not permission to alter the athlete's next
-      // training sessions. Make the next action explicit instead of invoking
-      // the retired auto-write backend.
       if (['partial', 'excess', 'skipped'].includes(data.status)) {
-        setLastAdjustment('Session status recorded. Future workouts were not automatically changed. Review any coaching suggestions in Training Plan.');
+        setLastAdjustment('Your completed workout status was saved. Future sessions remain unchanged. Review your training plan before accepting any adjustments.');
       }
     } catch (err) {
       setError(err?.response?.data?.error || 'Could not confirm the update. Refresh and retry the same selection.');

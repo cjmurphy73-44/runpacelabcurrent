@@ -1,6 +1,7 @@
 // Pure helpers for the Advanced Workout Analytics detail view.
 
 import { hasVerifiedStreams } from "@/lib/streamValidity";
+import { hasVerifiedHrCoverage } from "@/lib/workoutRecordingEvidence";
 import { splitMetric } from "@/lib/splitMetrics";
 
 const ZONE_BOUNDARIES = [0, 0.6, 0.7, 0.8, 0.9, 2];
@@ -10,14 +11,16 @@ const ZONE_BOUNDARIES = [0, 0.6, 0.7, 0.8, 0.9, 2];
 // heart rate is never expanded into a synthetic distribution.
 export function computeHrZoneDistribution(workout, maxHr) {
   const seconds = [0, 0, 0, 0, 0];
-  if (!maxHr) return seconds.map(() => ({ pct: 0 }));
+  if (!maxHr || !hasVerifiedHrCoverage(workout)) return seconds.map(() => ({ pct: 0 }));
 
   if (workout.streams && workout.streams.length > 1) {
     for (let i = 1; i < workout.streams.length; i++) {
       const pt = workout.streams[i];
       const prev = workout.streams[i - 1];
-      const dt = Math.max((pt.time || 0) - (prev.time || 0), 1);
-      const pct = (pt.heart_rate || 0) / maxHr;
+      const dt = Number(pt.time) - Number(prev.time);
+      if (dt <= 0 || dt > 5 || typeof pt.heart_rate !== "number" ||
+          !Number.isFinite(pt.heart_rate) || pt.heart_rate < 30 || pt.heart_rate > 250) continue;
+      const pct = pt.heart_rate / maxHr;
       for (let z = 0; z < 5; z++) {
         if (pct >= ZONE_BOUNDARIES[z] && pct < ZONE_BOUNDARIES[z + 1]) {
           seconds[z] += dt;
@@ -87,30 +90,44 @@ export function recordedZoneDistribution(recording) {
 }
 
 export function sessionZoneDistribution(workout, athlete) {
-  const restHr = Number(athlete?.resting_hr) || 60;
-  const maxHr = Number(athlete?.max_heart_rate) || Number(workout?.max_hr) || 190;
-  const bounds = Array.isArray(workout?.zone_bounds_bpm) && workout.zone_bounds_bpm.length
-    ? workout.zone_bounds_bpm
-    : zoneFloorBpm(restHr, maxHr);
+  const restHr = athlete?.resting_hr;
+  const maxHr = athlete?.max_heart_rate;
+  const validAnchors = typeof restHr === "number" && Number.isFinite(restHr) &&
+    restHr >= 30 && restHr <= 120 &&
+    typeof maxHr === "number" && Number.isFinite(maxHr) &&
+    maxHr >= 120 && maxHr <= 240 && maxHr > restHr + 30;
+  const savedBounds = Array.isArray(workout?.zone_bounds_bpm) &&
+    workout.zone_bounds_bpm.length === 6 &&
+    workout.zone_bounds_bpm.every((n,i,all)=>typeof n === "number" &&
+      Number.isFinite(n) && n>=40 && n<=240 &&
+      (i===0 || n>all[i-1])) ? workout.zone_bounds_bpm : null;
+  const bounds = savedBounds || (validAnchors ? zoneFloorBpm(restHr,maxHr) : []);
 
   // No genuine per-second stream means no distribution. Full stop.
-  if (!hasVerifiedStreams(workout)) {
+  if (!hasVerifiedHrCoverage(workout)) {
     return { zones: buildZones([0, 0, 0, 0, 0]), method: "none", bounds, totalSeconds: 0 };
   }
 
   const stored = Array.isArray(workout?.zone_seconds) ? workout.zone_seconds.map((s) => Number(s) || 0) : null;
-  if (workout?.zone_method === "stream" && stored && stored.some((s) => s > 0)) {
+  const recordedSeconds = stored?.reduce((sum,s)=>sum+s,0);
+  const sessionSeconds=Number(workout?.duration_seconds)>0?Number(workout.duration_seconds):
+    Number(workout?.duration_minutes)*60;
+  if (savedBounds && workout?.zone_method === "stream" && stored?.length === 5 &&
+      stored.every(s=>Number.isFinite(s)&&s>=0) &&
+      Number.isFinite(sessionSeconds) && sessionSeconds>0 &&
+      recordedSeconds>=sessionSeconds*0.8 && recordedSeconds<=sessionSeconds*1.05) {
     return { zones: buildZones(stored), method: "stream", bounds, totalSeconds: stored.reduce((a, b) => a + b, 0) };
   }
 
+  if (!validAnchors) return {zones:buildZones([0,0,0,0,0]),method:"none",bounds,totalSeconds:0};
   const seconds = [0, 0, 0, 0, 0];
   const stream = workout.streams;
-  let last = null;
   for (let i = 1; i < stream.length; i++) {
-    const dt = Math.min(Math.max((stream[i].time || 0) - (stream[i - 1].time || 0), 0), 60);
-    const hr = stream[i].heart_rate || last;
-    if (dt && hr) seconds[zoneIndexForHr(hr, restHr, maxHr)] += dt;
-    if (stream[i].heart_rate) last = stream[i].heart_rate;
+    const dt = stream[i].time - stream[i - 1].time;
+    const hr = stream[i].heart_rate;
+    // Never interpolate through a missing HR sample or an unrecorded gap.
+    if (dt>0 && dt<=5 && typeof hr==="number" && Number.isFinite(hr) && hr>=30 && hr<=250)
+      seconds[zoneIndexForHr(hr, restHr, maxHr)] += dt;
   }
   if (seconds.some((s) => s > 0)) {
     return { zones: buildZones(seconds), method: "stream", bounds, totalSeconds: seconds.reduce((a, b) => a + b, 0) };

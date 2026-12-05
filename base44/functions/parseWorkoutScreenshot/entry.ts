@@ -1,19 +1,19 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.40';
 import { num, clampHr, toDateKey, parseLlmResult, flagLowConfidenceFields } from '../../shared/ocrHelpers.ts';
+import { getAuthorizedAthlete, getOwnedAthlete } from '../../shared/ownership.ts';
+import { assertPaidPlan } from '../../shared/planGate.ts';
+import { claimAiAllowance } from '../../shared/aiGuard.ts';
+import { bindAthleteUpload, signedUrlForFile } from '../../shared/privateFiles.ts';
 
-const VALID_SPORTS = ['running', 'cycling', 'swimming', 'strength', 'triathlon', 'other'];
+// Sport recognition is shared with every other ingest path so an OCR pass labels a
+// session the same way a watch sync does.
+import { VALID_WORKOUT_SPORTS as VALID_SPORTS, normalizeSport } from '../../shared/workoutSports.ts';
 
-// Map a raw activity label (from the OCR pass) onto our internal sport enum.
 function mapActivityToSport(raw) {
   if (!raw || typeof raw !== 'string') return { sport: 'other', raw: null };
   const s = raw.trim().toLowerCase();
   if (!s) return { sport: 'other', raw: null };
-  if (/run|jog/.test(s)) return { sport: 'running', raw: s };
-  if (/(bike|cycl|ride|mtb)/.test(s)) return { sport: 'cycling', raw: s };
-  if (/swim/.test(s)) return { sport: 'swimming', raw: s };
-  if (/tri/.test(s)) return { sport: 'triathlon', raw: s };
-  if (/(strength|gym|weight|hiit|core|lift)/.test(s)) return { sport: 'strength', raw: s };
-  return { sport: 'other', raw: s };
+  return { sport: normalizeSport(s), raw: s };
 }
 
 export default async function(req) {
@@ -23,23 +23,54 @@ export default async function(req) {
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
     const body = await req.json().catch(() => ({}));
-    const { image_url } = body;
-    if (!image_url || typeof image_url !== 'string') {
-      return Response.json({ error: 'Invalid parameters', details: { image_url: 'missing' } }, { status: 400 });
+    const { file_uri, athlete_id: requestedAthleteId } = body;
+
+    // Screenshots are personal athlete data and are stored privately. Only a private
+    // storage reference is accepted: an arbitrary caller-supplied URL could point at
+    // any host, so it is refused outright.
+    if (!file_uri || typeof file_uri !== 'string' || /^https?:\/\//i.test(file_uri)) {
+      return Response.json(
+        { error: 'Invalid parameters', details: { file_uri: 'a private upload reference is required' } },
+        { status: 400 },
+      );
     }
 
-    // Resolve the calling user's athlete profile (best-effort — OCR may run before a
-    // profile exists; the verification modal still works against the parsed fields).
-    let athlete_id;
-    try {
-      const profiles = await base44.entities.AthleteProfile.filter({ created_by_id: user.id });
-      if (profiles && profiles.length > 0) athlete_id = profiles[0].id;
-    } catch { /* ignore — not required to run the OCR pass */ }
+    const athlete = requestedAthleteId
+      ? await getAuthorizedAthlete(base44, user, requestedAthleteId)
+      : await getOwnedAthlete(base44, user.id);
+    if (!athlete) return Response.json({ error: 'No athlete profile found' }, { status: 404 });
+
+    // Bind the upload to this athlete before reading it. A reference already owned by
+    // another athlete is rejected, so one athlete's screenshot cannot be OCR'd (or
+    // attached to a session) by someone else.
+    const binding = await bindAthleteUpload(base44, {
+      athleteId: athlete.id,
+      fileUri: file_uri,
+      kind: 'workout_screenshot',
+      userId: user.id,
+    });
+    if (!binding.ok) return Response.json({ error: binding.reason || 'Upload not allowed' }, { status: 403 });
+
+    // Screenshot import is a Pro feature (ocr_import). The frontend gate only hides
+    // the control; this is the enforced boundary that protects model credits.
+    const gate = await assertPaidPlan(base44, user);
+    if (!gate.ok) {
+      return Response.json({ error: 'Screenshot import requires a Pro plan.', plan: gate.plan }, { status: 402 });
+    }
+
+    const allowance = await claimAiAllowance(base44, {
+      action: 'parse_workout_screenshot',
+      athleteId: athlete.id,
+      userId: user.id,
+    });
+    if (!allowance.ok) {
+      return Response.json({ error: 'Screenshot OCR limit reached for today. Try again tomorrow.' }, { status: 429 });
+    }
 
     const prompt = [
       'You are a precise workout-screenshot OCR engine.',
       'Extract the activity metrics shown in the image and return ONLY a JSON object (no prose, no markdown fences) with these fields:',
-      '- activity_type: normalized to exactly one of running|cycling|swimming|strength|triathlon|other',
+      '- activity_type: normalized to exactly one of running|trail_running|walking|hiking|cycling|mountain_biking|e_bike|swimming|rowing|kayaking|cross_country_skiing|downhill_skiing|snowboarding|strength|yoga|elliptical|stair_climbing|tennis|soccer|climbing|boxing|triathlon|other',
       '- start_time: the activity start as ISO 8601 datetime if visible (e.g. "2026-08-01T07:30:00"); otherwise an empty string',
       '- duration_seconds: total duration in seconds as a number',
       '- distance_km: distance in kilometers as a number (0 if not applicable, e.g. strength)',
@@ -71,9 +102,9 @@ export default async function(req) {
       required: ['activity_type', 'duration_seconds', 'distance_km', 'confidence_score', 'flagged_fields'],
     };
 
-    const llmRes = await base44.integrations.Core.InvokeLLM({
+    const llmRes = await base44.asServiceRole.integrations.Core.InvokeLLM({
       prompt,
-      file_urls: [image_url],
+      file_urls: [file_uri],
       response_json_schema,
     });
 
@@ -108,7 +139,7 @@ export default async function(req) {
     const confidence = flagLowConfidenceFields(
       parsed,
       ['duration_seconds', 'distance_km', 'avg_pace_sec_km', 'avg_hr', 'max_hr', 'avg_power', 'elevation_gain_m'],
-      flagged
+      flagged,
     );
 
     const start_time = typeof parsed.start_time === 'string' && parsed.start_time ? parsed.start_time : null;
@@ -118,9 +149,13 @@ export default async function(req) {
     const avg_power = num(parsed.avg_power, null);
     const elevation_gain_m = num(parsed.elevation_gain_m, null);
 
+    // Short-lived signed URL purely so the review dialog can show the athlete their
+    // own screenshot. Nothing durable is returned or stored.
+    const preview_url = await signedUrlForFile(base44, file_uri, 300).catch(() => null);
+
     return Response.json({
-      athlete_id,
-      image_url,
+      athlete_id: athlete.id,
+      image_url: preview_url,
       activity_type: sport,
       raw_activity_type: rawActivity || (typeof parsed.activity_type === 'string' ? parsed.activity_type : null),
       start_time,

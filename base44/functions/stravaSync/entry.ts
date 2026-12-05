@@ -3,6 +3,7 @@ import { VALID_SPORTS, calcTrimp, normalizeSport, getOwnedAthlete, selfUrl } fro
 import { env, hmacBase64Url } from '../../shared/oauth.ts';
 import { getSyncLookbackDays } from '../../shared/syncLookback.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
+import { fetchStravaStream, stravaStreamTelemetry } from '../../shared/stravaStreams.ts';
 
 const STRAVA_API = 'https://www.strava.com';
 const SCOPE = 'read,activity:read_all';
@@ -103,28 +104,125 @@ async function handleSyncHistorical(base44) {
 
   const lookbackDays = await getSyncLookbackDays(base44, user.id);
   const afterSec = lookbackDays === Infinity ? '' : `&after=${Math.floor((Date.now() - lookbackDays * 86400000) / 1000)}`;
-  let imported = 0, errors = 0;
+  let imported = 0, upgraded = 0, summaryOnly = 0, errors = 0;
   let trainingLoadRefreshed = true;
   try {
     const res = await fetch(`${STRAVA_API}/api/v3/athlete/activities?per_page=100${afterSec}`, { headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) { await base44.asServiceRole.entities.StravaConnection.update(conn.id, { last_error: `Historical fetch failed: ${res.status}` }); return Response.json({ error: `Historical fetch failed: ${res.status}` }, { status: 502 }); }
     const list = await res.json();
     const restHr = athlete.resting_hr || 60, maxHr = athlete.max_heart_rate || 190;
-    const toCreate = [];
+
+    // One batched lookup of the sessions that could collide with this pull.
+    const dates = [...new Set(list.map((a) => String(a.start_date || a.start_date_local || '').slice(0, 10)).filter(Boolean))];
+    const existingByDate = new Map<string, any[]>();
+    for (let i = 0; i < dates.length; i += 100) {
+      const rows = await base44.asServiceRole.entities.WorkoutSession.filter(
+        { athlete_id: athlete.id, date: { $in: dates.slice(i, i + 100) } }, 'date', 500,
+      );
+      for (const s of (Array.isArray(rows) ? rows : rows?.items || [])) {
+        const bucket = existingByDate.get(s.date) || [];
+        bucket.push(s);
+        existingByDate.set(s.date, bucket);
+      }
+    }
+
+    // Strava allows roughly 100 calls per 15 minutes, so per-activity stream pulls are
+    // budgeted per run. An activity whose recording is not pulled this time still lands
+    // as a summary and is upgraded to its measured recording by the next sync.
+    let streamBudget = 60;
+    const toCreate: any[] = [];
+    const sameActivity = (s, durationMinutes, distanceKm) =>
+      Math.abs((s.duration_minutes || 0) - durationMinutes) < 1 && Math.abs((s.distance_km || 0) - distanceKm) < 0.1;
+
     for (const a of list) {
       const date = (a.start_date || a.start_date_local || '').slice(0, 10);
       const durationMinutes = (Number(a.elapsed_time || 0) / 60) || (Number(a.moving_time || 0) / 60);
       if (!date || durationMinutes < 1 || durationMinutes > 1440) { errors++; continue; }
       const sport = normalizeSport(a.sport_type || a.type);
       const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 100) / 100;
-      const existing = await base44.asServiceRole.entities.WorkoutSession.filter({ athlete_id: athlete.id, date });
-      if (existing.some((s) => s.sport === sport && Math.abs((s.duration_minutes||0) - durationMinutes) < 1 && Math.abs((s.distance_km||0) - distanceKm) < 0.1)) continue;
+      const sameDay = existingByDate.get(date) || [];
+      const existing = sameDay.find((s) => sameActivity(s, durationMinutes, distanceKm));
+
+      // An activity already stored from a summary is upgraded in place, never duplicated.
+      if (existing) {
+        if (existing.load_source === 'stream' || streamBudget <= 0) continue;
+        const stream = await fetchStravaStream(a.id, token);
+        streamBudget--;
+        if (!stream) continue;
+        const telemetry = stravaStreamTelemetry(stream, {
+          durationSeconds: Math.round(durationMinutes * 60),
+          avgHr: a.average_heartrate || existing.avg_hr,
+          restHr, maxHr, sex: athlete.sex,
+        });
+        if (telemetry.load.load_source !== 'stream') continue;
+        const patch: any = {
+          session_trimp: telemetry.load.session_trimp,
+          session_tss: 0,
+          load_source: 'stream',
+          load_coverage_pct: telemetry.load.load_coverage_pct,
+          zone_seconds: telemetry.zones.zone_seconds,
+          zone_method: telemetry.zones.zone_method,
+          zone_bounds_bpm: telemetry.zones.zone_bounds_bpm,
+          streams: telemetry.streams,
+          source_provider: 'strava',
+          provider_activity_id: String(a.id ?? ''),
+        };
+        if (!existing.avg_hr && telemetry.avg_hr) patch.avg_hr = telemetry.avg_hr;
+        if (!existing.max_hr && telemetry.max_hr) patch.max_hr = telemetry.max_hr;
+        if (existing.sport === 'other' && sport !== 'other') patch.sport = sport;
+        await base44.asServiceRole.entities.WorkoutSession.update(existing.id, patch);
+        existing.load_source = 'stream';
+        upgraded++;
+        continue;
+      }
+
       const avgHr = a.average_heartrate || null;
-      toCreate.push({ athlete_id: athlete.id, created_by_id: athlete.created_by_id, date, sport: VALID_SPORTS.includes(sport) ? sport : 'running', duration_minutes: Math.round(durationMinutes*100)/100, duration_seconds: Math.round(durationMinutes*60), distance_km: distanceKm, avg_hr: avgHr || undefined, max_hr: a.max_heartrate || undefined, source_format: 'webhook', session_trimp: avgHr ? calcTrimp(durationMinutes, avgHr, restHr, maxHr, athlete.sex) : 0, load_source: avgHr ? 'summary' : 'none' });
+      const payload: any = {
+        athlete_id: athlete.id,
+        created_by_id: athlete.created_by_id,
+        date,
+        sport,
+        duration_minutes: Math.round(durationMinutes * 100) / 100,
+        duration_seconds: Math.round(durationMinutes * 60),
+        distance_km: distanceKm,
+        avg_hr: avgHr || undefined,
+        max_hr: a.max_heartrate || undefined,
+        source_provider: 'strava',
+        provider_activity_id: String(a.id ?? ''),
+        source_format: 'webhook',
+        session_trimp: avgHr ? calcTrimp(durationMinutes, avgHr, restHr, maxHr, athlete.sex) : 0,
+        load_source: avgHr ? 'summary' : 'none',
+      };
+
+      if (streamBudget > 0) {
+        const stream = await fetchStravaStream(a.id, token);
+        streamBudget--;
+        if (stream) {
+          const telemetry = stravaStreamTelemetry(stream, {
+            durationSeconds: payload.duration_seconds, avgHr, restHr, maxHr, sex: athlete.sex,
+          });
+          if (telemetry.load.load_source === 'stream') {
+            payload.duration_seconds = telemetry.duration_seconds || payload.duration_seconds;
+            payload.duration_minutes = Math.round((payload.duration_seconds / 60) * 100) / 100;
+            if (telemetry.summary?.distance_km) payload.distance_km = telemetry.summary.distance_km;
+            if (telemetry.avg_hr) payload.avg_hr = telemetry.avg_hr;
+            if (telemetry.max_hr) payload.max_hr = telemetry.max_hr;
+            payload.session_trimp = telemetry.load.session_trimp;
+            payload.load_source = 'stream';
+            payload.load_coverage_pct = telemetry.load.load_coverage_pct;
+            payload.zone_seconds = telemetry.zones.zone_seconds;
+            payload.zone_method = telemetry.zones.zone_method;
+            payload.zone_bounds_bpm = telemetry.zones.zone_bounds_bpm;
+            payload.streams = telemetry.streams;
+          }
+        }
+      }
+      if (payload.load_source !== 'stream') summaryOnly++;
+      toCreate.push(payload);
     }
     for (let i = 0; i < toCreate.length; i += 500) await base44.asServiceRole.entities.WorkoutSession.bulkCreate(toCreate.slice(i, i + 500));
     imported = toCreate.length;
-    if (imported) {
+    if (imported || upgraded) {
       const load = await recomputeCTLATLTSB(base44, athlete.id).catch(() => null);
       trainingLoadRefreshed = load?.success === true;
     }
@@ -133,7 +231,7 @@ async function handleSyncHistorical(base44) {
       last_error: trainingLoadRefreshed ? '' : 'Workouts saved; training load could not be refreshed.',
     });
   } catch (e) { await base44.asServiceRole.entities.StravaConnection.update(conn.id, { last_error: e.message }); return Response.json({ error: e.message }, { status: 500 }); }
-  return Response.json({ success: true, imported, errors, training_load_refreshed: trainingLoadRefreshed });
+  return Response.json({ success: true, imported, upgraded, summary_only: summaryOnly, errors, training_load_refreshed: trainingLoadRefreshed });
 }
 
 async function handleDisconnect(base44) {

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
+import { SPORT_VALUES, sportLabel } from "@/lib/sportCatalog";
 import PageShell from "@/components/layout/PageShell";
 import SectionHeading from "@/components/layout/SectionHeading";
 import { Button } from "@/components/ui/button";
@@ -33,7 +34,7 @@ import { Plus, RefreshCw, KanbanSquare, ChevronLeft, ChevronRight, Check, X, Cal
 // Status is read from the session's own status field (skipped ≠ done), not a
 // column mapping.
 
-const SPORTS = ["running", "cycling", "swimming", "strength", "triathlon", "other"];
+const SPORTS = SPORT_VALUES;
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const STATUS_META = {
@@ -395,8 +396,8 @@ export default function TrainingKanban() {
                   </SelectTrigger>
                   <SelectContent>
                     {SPORTS.map((s) => (
-                      <SelectItem key={s} value={s} className="capitalize">
-                        {s}
+                      <SelectItem key={s} value={s}>
+                        {sportLabel(s)}
                       </SelectItem>
                     ))}
                   </SelectContent>

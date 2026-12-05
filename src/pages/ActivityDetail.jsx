@@ -1,15 +1,14 @@
 import React, { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, useLocation, Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { base44 } from "@/api/base44Client";
-import { downloadWorkoutFile } from "@/services/workoutExport";
+import { compareCompletedPrescription, presentSavedSteps } from "@/lib/sessionPrescriptionPresentation";
 import { useSubscription } from "@/hooks/useSubscription";
 import RecordingIntervals from "@/components/workout/RecordingIntervals";
 import CorosOriginalRecording from "@/components/workout/CorosOriginalRecording";
 import WorkoutZonePanel from "@/components/workout/WorkoutZonePanel";
 import WorkoutFitnessImpact from "@/components/workout/WorkoutFitnessImpact";
-import FeatureGate from "@/components/billing/FeatureGate";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,12 +17,17 @@ import WorkoutSessionActions from "@/components/workout/WorkoutSessionActions";
 import CyclingPowerScenario from "@/components/workout/CyclingPowerScenario";
 import PageShell from "@/components/layout/PageShell";
 import SectionHeading from "@/components/layout/SectionHeading";
-import { ArrowLeft, Sparkles, Activity as ActivityIcon, Clock, MapPin, HeartPulse, Gauge, RotateCw, AlertCircle, Files, Layers, Flame, Download, TrendingDown } from "lucide-react";
+import { ArrowLeft, Sparkles, Activity as ActivityIcon, Clock, MapPin, HeartPulse, Gauge, RotateCw, AlertCircle, Files, Layers, Flame,  TrendingDown } from "lucide-react";
 import { workoutLoadPresentation } from "@/lib/workoutLoadPresentation";
 import { aerobicDecouplingInterpretation, efficiencyFactorInterpretation } from "@/lib/workoutInterpretation";
 import { AuditBadge } from "@/components/ui/AuditBadge";
 import { hasVerifiedStreams } from "@/lib/streamValidity";
 import { recordingCoverage } from "@/lib/recordingCoverage";
+import { hasVerifiedHrCoverage } from "@/lib/workoutRecordingEvidence";
+import WorkoutRecordingEvidence from "@/components/workout/WorkoutRecordingEvidence";
+import WorkoutReviewLead from "@/components/workout/WorkoutReviewLead";
+import WorkoutComparableHistory from "@/components/workout/WorkoutComparableHistory";
+import WorkoutAthleteReflection from "@/components/workout/WorkoutAthleteReflection";
 import { normalizedPacePower, sessionCalories } from "@/lib/workoutAnalytics";
 import { splitMetric, splitMetricLabel, splitDistanceText, splitDurationText } from "@/lib/splitMetrics";
 
@@ -63,6 +67,7 @@ export default function ActivityDetail() {
 }
 
 function WorkoutActivity({ id }) {
+  const { hash } = useLocation();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -77,6 +82,7 @@ function WorkoutActivity({ id }) {
   const [planSession, setPlanSession] = useState(null);
   const [athlete, setAthlete] = useState(null);
   const [fitnessRevision, setFitnessRevision] = useState(0);
+  const [corosRecordingVerified,setCorosRecordingVerified]=useState(false);
   const [loadRefreshPending, setLoadRefreshPending] = useState(false);
   const [refreshingLoad, setRefreshingLoad] = useState(false);
   const [loadRefreshError, setLoadRefreshError] = useState(false);
@@ -86,7 +92,19 @@ function WorkoutActivity({ id }) {
   const hasInlineRecording = hasVerifiedStreams(workout);
   const inlineCoverage = hasInlineRecording ? recordingCoverage(workout) : null;
   const hasCompleteInlineRecording = Boolean(inlineCoverage && !inlineCoverage.partial);
-  const original = useOriginalRecording(workout, hasCompleteInlineRecording, coachView);
+  // A power-only recording can cover the entire workout while still lacking
+  // HR channel evidence. Recheck an archived original if HR is incomplete.
+  const original = useOriginalRecording(workout,
+    hasCompleteInlineRecording && hasVerifiedHrCoverage(workout),coachView);
+
+  const loadedWorkoutId = workout?.id;
+  useEffect(() => {
+    if (hash === "#recording" && loadedWorkoutId === id && !loading && !loadError) {
+      const section = document.getElementById("recording");
+      section?.scrollIntoView?.({ block: "start" });
+      section?.focus({ preventScroll: true });
+    }
+  }, [hash, id, loadedWorkoutId, loading, loadError]);
 
   useEffect(() => {
     let active = true;
@@ -124,8 +142,9 @@ function WorkoutActivity({ id }) {
 
       if (workout.training_plan_session_id) {
         base44.entities.TrainingPlanSession.get(workout.training_plan_session_id)
-          .then(session => {
-            if (session?.athlete_id === workout.athlete_id) ifActive(() => setPlanSession(session));
+          .then(response => {
+            const session = response?.id ? response : response?.data;
+            if (compareCompletedPrescription(session, workout)) ifActive(() => setPlanSession(session));
           })
           .catch(() => {});
       }
@@ -250,9 +269,10 @@ function WorkoutActivity({ id }) {
   const laps = Array.isArray(workout.laps) ? workout.laps : [];
   const hasOriginal = Boolean(workout.original_recording_sha256);
   const canLoadCoros = !coachView && !hasOriginal && workout.source_provider === "coros" && Boolean(workout.provider_activity_id);
-  const plannedMinutes = Number(planSession?.prescribed_duration_minutes);
-  const recordedMinutes = Number(workout.duration_seconds) > 0 ? Number(workout.duration_seconds) / 60 : Number(workout.duration_minutes);
-  const durationDifference = plannedMinutes > 0 && recordedMinutes > 0 ? Math.round(recordedMinutes - plannedMinutes) : null;
+  const canAttachRecording = !coachView && !hasOriginal &&
+    (!hasCompleteInlineRecording || !hasVerifiedHrCoverage(workout));
+  const execution = compareCompletedPrescription(planSession, workout);
+  const instructions = execution ? presentSavedSteps(planSession) : null;
   const sortedAssets = [...(Array.isArray(assets) ? assets : [])].sort((a, b) => (SOURCE_PRIORITY_UI[b.file_type] || 0) - (SOURCE_PRIORITY_UI[a.file_type] || 0) || (a.uploaded_at || "").localeCompare(b.uploaded_at || ""));
 
   return (
@@ -268,16 +288,13 @@ function WorkoutActivity({ id }) {
           title={title}
           description={`${workout.date || ""}${workout.source_format ? ` · ${workout.source_format.toUpperCase()}` : ""}`}
           icon={ActivityIcon}
-          action={planSession ? (
-            <FeatureGate feature="structured_export" plan={plan} compact>
-              <Button size="sm" variant="outline" onClick={() => downloadWorkoutFile(planSession)} className="gap-1.5">
-                <Download className="w-3.5 h-3.5" /> Export Workout
-              </Button>
-            </FeatureGate>
-          ) : undefined}
         />
-        <Card>
-          <CardContent className="pt-5 grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <WorkoutReviewLead workout={workout} verifiedOriginal={Boolean(original.isSuccess || corosRecordingVerified)}
+          canRecoverRecording={canAttachRecording} />
+        <details className="rounded-lg border border-border px-4 py-3 text-sm">
+          <summary className="cursor-pointer font-medium">Additional session measurements</summary>
+          <Card className="mt-3 border-0 bg-secondary/20 shadow-none">
+          <CardContent className="grid grid-cols-2 gap-4 pt-5 sm:grid-cols-4">
             {summary.map((s) => (
               <div key={s.label} className="space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -288,37 +305,72 @@ function WorkoutActivity({ id }) {
               </div>
             ))}
           </CardContent>
-        </Card>
-        {planSession && (
+          </Card>
+        </details>
+        <WorkoutComparableHistory workout={workout} accountId={user?.id} readOnly={coachView} />
+        <WorkoutAthleteReflection workout={workout} accountId={user?.id} readOnly={coachView} />
+        {execution && (
           <Card>
-            <CardContent className="pt-6 flex flex-wrap items-center justify-between gap-3 text-sm">
-              <div>
-                <p className="font-medium">Plan vs. completed</p>
-                <p className="text-muted-foreground">
-                  {plannedMinutes > 0 ? `${plannedMinutes} min planned` : "Planned duration unavailable"}
-                  {recordedMinutes > 0 && ` · ${Math.round(recordedMinutes)} min recorded`}
-                  {durationDifference !== null && durationDifference !== 0 && ` · ${Math.abs(durationDifference)} min ${durationDifference > 0 ? "longer" : "shorter"}`}
-                </p>
-                {planSession.prescribed_intensity_zone && (
-                  <p className="text-xs text-muted-foreground">Plan target {planSession.prescribed_intensity_zone}</p>
-                )}
+            <CardContent className="space-y-3 pt-5 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-medium">Plan vs. completed</h3>
+                <Button asChild size="sm" variant="outline"><Link to={`/calendar?date=${encodeURIComponent(planSession.date)}`}>View plan week</Link></Button>
               </div>
-              <Button asChild size="sm" variant="outline"><Link to={`/calendar?date=${encodeURIComponent(planSession.date)}`}>View plan week</Link></Button>
+              <p className="text-muted-foreground">
+                {execution.plannedMinutes === null ? "Planned duration unavailable" : `${execution.plannedMinutes} min planned`}
+                {execution.recordedMinutes !== null && ` · ${Math.round(execution.recordedMinutes)} min recorded`}
+                {execution.differenceMinutes !== null && execution.differenceMinutes !== 0 &&
+                  ` · ${Math.abs(execution.differenceMinutes)} min ${execution.differenceMinutes > 0 ? "longer" : "shorter"}`}
+              </p>
+              {planSession.prescribed_intensity_zone &&
+                <p className="text-muted-foreground">Plan target: {planSession.prescribed_intensity_zone}</p>}
+              {!execution.sameSport &&
+                <p className="text-xs text-muted-foreground">The planned and recorded sports differ. Intensity is shown only for comparable sports.</p>}
+              {execution.comparisons.length > 0 && <dl className="grid gap-2 sm:grid-cols-2">
+                {execution.comparisons.map(row => <div key={row.label} className="rounded border p-2">
+                  <dt className="font-medium">{row.label}</dt>
+                  <dd className="text-xs text-muted-foreground">Target {row.target} · {row.recorded ?? "Reliable workout average unavailable"}</dd>
+                </div>)}
+              </dl>}
+              {execution.comparisons.length > 0 &&
+                <p className="text-xs text-muted-foreground">Workout averages do not show which intervals met their targets.</p>}
+              {instructions?.state === "available" && <details>
+                <summary className="min-h-10 cursor-pointer font-medium">Saved session instructions</summary>
+                <ol className="list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
+                  {instructions.steps.map(step => <li key={step.key}>
+                    {step.name} · {step.duration}
+                    {step.targets.map(target => <span key={target.label}> · {target.value}</span>)}
+                    {step.description && <p>{step.description}</p>}
+                  </li>)}
+                </ol>
+              </details>}
             </CardContent>
           </Card>
         )}
       </section>
 
-      <section className="space-y-4" id="recording">
+      <section className="space-y-4" id="recording" tabIndex={-1} style={{ scrollMarginTop: "5rem" }}>
         <SectionHeading title="Workout recording" icon={HeartPulse} />
+        <WorkoutRecordingEvidence workout={workout}
+          verifiedOriginal={Boolean(original.isSuccess || corosRecordingVerified)}
+          recoveryAvailable={canAttachRecording} />
         <Card>
           <CardContent className="pt-6 space-y-4">
+            {!coachView && (
+              <WorkoutOriginalRecording
+                workout={workout}
+                canAttach={!hasCompleteInlineRecording || !hasVerifiedHrCoverage(workout)}
+                coverage={original.data?.coverage ?? inlineCoverage}
+                onSave={onRecordingSaved}
+              />
+            )}
             {canLoadCoros ? (
               <CorosOriginalRecording
                 workout={workout}
                 athlete={athlete}
                 hasInlineRecording={hasInlineRecording}
                 hasCompleteInlineRecording={hasCompleteInlineRecording}
+                onVerified={()=>setCorosRecordingVerified(true)}
                 onRestored={(metrics, loadRefreshed) => {
                   setWorkout(current => ({ ...current, ...metrics }));
                   if (loadRefreshed) setFitnessRevision(revision => revision + 1);
@@ -337,14 +389,6 @@ function WorkoutActivity({ id }) {
                 )}
                 <RecordingIntervals workout={workout} windowsByDuration={original.data?.windows} />
               </>
-            )}
-            {!coachView && (
-              <WorkoutOriginalRecording
-                workout={workout}
-                canAttach={!hasCompleteInlineRecording}
-                coverage={original.data?.coverage ?? inlineCoverage}
-                onSave={onRecordingSaved}
-              />
             )}
             {loadRefreshPending && (
               <div className="flex flex-wrap items-center gap-2">
@@ -462,7 +506,7 @@ function WorkoutActivity({ id }) {
         </section>
       )}
 
-      <section className="space-y-4">
+      <section className="space-y-4" id="coach-insight">
         <SectionHeading
           title="AI post-workout insight"
           description="AI analysis of this workout and your available training data."

@@ -2,6 +2,7 @@ import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Zap } from "lucide-react";
 import moment from "moment";
+import { Link } from "react-router-dom";
 import { PEAK_DURATIONS, formatPace } from "@/lib/personalBests";
 
 export default function PeakOutputsGrid({ power, pace }) {
@@ -11,7 +12,7 @@ export default function PeakOutputsGrid({ power, pace }) {
   if (!hasPower && !hasPace) {
     return (
       <p className="text-sm text-muted-foreground">
-        No detailed telemetry streams stored yet, peak power/pace blocks populate once shorter workouts with second-by-second data are uploaded.
+        No qualifying peak effort was found in the recordings checked.
       </p>
     );
   }
@@ -31,7 +32,12 @@ export default function PeakOutputsGrid({ power, pace }) {
                 <CardContent>
                   <p className="text-xl font-heading font-bold">{power[b.key] ? `${power[b.key].value} W` : "—"}</p>
                   {power[b.key] && (
-                    <p className="text-xs text-muted-foreground mt-0.5">{moment(power[b.key].session.date).format("MMM D, YYYY")}</p>
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      <Link className="underline" to={`/workouts/${encodeURIComponent(power[b.key].session.id)}`}>
+                        {moment(power[b.key].session.date).format("MMM D, YYYY")}
+                      </Link>
+                      <p>{power[b.key].verifiedOriginal ? "Verified original file" : "Stored samples"}</p>
+                    </div>
                   )}
                 </CardContent>
               </Card>
@@ -52,7 +58,12 @@ export default function PeakOutputsGrid({ power, pace }) {
                 <CardContent>
                   <p className="text-xl font-heading font-bold">{pace[b.key] ? formatPace(pace[b.key].value) : "—"}</p>
                   {pace[b.key] && (
-                    <p className="text-xs text-muted-foreground mt-0.5">{moment(pace[b.key].session.date).format("MMM D, YYYY")}</p>
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      <Link className="underline" to={`/workouts/${encodeURIComponent(pace[b.key].session.id)}`}>
+                        {moment(pace[b.key].session.date).format("MMM D, YYYY")}
+                      </Link>
+                      <p>{pace[b.key].verifiedOriginal ? "Verified original file" : "Stored samples"}</p>
+                    </div>
                   )}
                 </CardContent>
               </Card>

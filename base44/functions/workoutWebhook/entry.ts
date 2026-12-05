@@ -1,6 +1,6 @@
 // base44/functions/workoutWebhook/entry.ts
 // Personalized per-athlete webhook endpoint for automated workout ingestion.
-//   - External POST with ?key=<api_key> (or X-Api-Key header): ingest a JSON workout summary or a FIT byte stream.
+//   - External POST with X-Api-Key header: ingest a JSON workout summary or a FIT byte stream.
 //   - Strava subscription verification (GET ?hub.challenge=...) and Strava event POSTs (ack-only).
 //   - App-user actions via base44.functions.invoke({ action: "generate_key" | "get_key" }).
 // Each ingest triggers recalculateCTLATLTSB so CTL/ATL/TSB on the dashboard update automatically.
@@ -11,11 +11,13 @@ import { VALID_SPORTS, calcTrimp, normalizeSport, getOwnedAthlete, selfUrl, pars
 import { resolveTimeInZone } from '../../shared/hrZones.ts';
 import { resolveActiveCalories } from '../../shared/calories.ts';
 import { assertSafeFileUrl } from '../../shared/urlGuard.ts';
+import { readBoundedProviderFit } from '../../shared/providerFitDownload.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
 import { automaticWorkoutInsightsEnabled, runPostWorkoutEvaluation } from '../../shared/postWorkoutAI.ts';
 import { reportError } from '../../shared/errorReport.ts';
 import { claimRateLimit } from '../../shared/rateLimit.ts';
 import { constantTimeEqual } from '../../shared/crypto.ts';
+import { fetchStravaStream, stravaStreamTelemetry } from '../../shared/stravaStreams.ts';
 
 function randomKey() {
   const bytes = new Uint8Array(24);
@@ -58,6 +60,9 @@ async function handleIngest(req, base44, apiKey, parsedBody) {
   let sourceFormat = 'webhook';
   if (body.file_base64 && /\.fit$/i.test(body.file_name || '')) {
     try {
+      if (typeof body.file_base64 !== 'string' || body.file_base64.length > 2800000) {
+        return Response.json({ error: 'FIT file exceeds safe import size.' }, { status: 413 });
+      }
       const binary = Uint8Array.from(atob(body.file_base64), (c) => c.charCodeAt(0));
       summary = parseFitSummary(binary);
       sourceFormat = 'fit';
@@ -66,9 +71,13 @@ async function handleIngest(req, base44, apiKey, parsedBody) {
     try {
       const urlCheck = assertSafeFileUrl(body.fit_url);
       if (!urlCheck.ok) return Response.json({ error: 'fit_url not allowed' }, { status: 400 });
-      const r = await fetch(body.fit_url);
-      if (r.ok) { const buf = new Uint8Array(await r.arrayBuffer()); summary = parseFitSummary(buf); sourceFormat = 'fit'; }
-    } catch { /* fall through to JSON */ }
+      const r = await fetch(urlCheck.url.toString(), { redirect: 'error', signal: AbortSignal.timeout(30000) });
+      const buf = await readBoundedProviderFit(r);
+      if (buf) { summary = parseFitSummary(buf); sourceFormat = 'fit'; }
+      else return Response.json({ error: 'Original FIT could not be verified within the safe import limit.' }, { status: 422 });
+    } catch {
+      return Response.json({ error: 'Original FIT retrieval failed; workout was not imported.' }, { status: 502 });
+    }
   }
   if (!summary) summary = jsonToSummary(body);
 
@@ -175,7 +184,7 @@ async function handleGenerateKey(req, base44) {
   if (!athlete) return Response.json({ error: 'No athlete profile found' }, { status: 404 });
   const apiKey = randomKey();
   await base44.asServiceRole.entities.AthleteProfile.update(athlete.id, { webhook_api_key: apiKey });
-  return Response.json({ api_key: apiKey, webhook_url: `${selfUrl(req)}?key=${apiKey}` });
+  return Response.json({ api_key: apiKey, webhook_url: selfUrl(req).split('?')[0] });
 }
 
 async function handleGetKey(req, base44) {
@@ -184,7 +193,7 @@ async function handleGetKey(req, base44) {
   const athlete = await getOwnedAthlete(base44, user.id);
   if (!athlete) return Response.json({ api_key: null, webhook_url: null });
   const key = athlete.webhook_api_key || null;
-  return Response.json({ api_key: key, webhook_url: key ? `${selfUrl(req)}?key=${key}` : null });
+  return Response.json({ api_key: key, webhook_url: key ? selfUrl(req).split('?')[0] : null });
 }
 
 function env(name) { try { return Deno.env.get(name) || ''; } catch { return ''; } }
@@ -268,7 +277,7 @@ async function handleStravaEvent(base44, body) {
   if (!athlete) return Response.json({ success: true, ack: true });
 
   const existing = await base44.asServiceRole.entities.WorkoutSession.filter({ athlete_id: conn.athlete_id, date });
-  const isDuplicate = existing.some((s) => s.sport === sport && Math.abs((s.duration_minutes || 0) - durationMinutes) < 1 && Math.abs((s.distance_km || 0) - distanceKm) < 0.1);
+  const isDuplicate = existing.some((s) => Math.abs((s.duration_minutes || 0) - durationMinutes) < 1 && Math.abs((s.distance_km || 0) - distanceKm) < 0.1);
   if (isDuplicate) {
     try { await base44.asServiceRole.entities.WebhookEvent.create({ event_id: eventId, provider: 'strava', athlete_id: conn.athlete_id, outcome: 'skipped_duplicate' }); } catch {}
     return Response.json({ success: true, skipped: true });
@@ -277,7 +286,14 @@ async function handleStravaEvent(base44, body) {
   const restHr = athlete.resting_hr || 60, maxHr = athlete.max_heart_rate || 190;
   const avgHr = act.average_heartrate || null;
   const positiveOrNull = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
-  const stravaZones = resolveTimeInZone({
+  // The activity payload is a summary; the per-second recording behind /streams is what
+  // makes this session measured, so it is pulled before the record is written.
+  const stravaStream = await fetchStravaStream(body.object_id, token);
+  const telemetry = stravaStream
+    ? stravaStreamTelemetry(stravaStream, { durationSeconds: Math.round(durationMinutes * 60), avgHr, restHr, maxHr, sex: athlete.sex })
+    : null;
+  const measured = telemetry?.load.load_source === 'stream' ? telemetry : null;
+  const stravaZones = measured ? measured.zones : resolveTimeInZone({
     laps: [],
     avgHr,
     durationSeconds: Math.round(durationMinutes * 60),
@@ -293,13 +309,20 @@ async function handleStravaEvent(base44, body) {
     sex: athlete.sex,
     temperatureC: positiveOrNull(act.average_temp),
   });
+  const sessionSeconds = measured?.duration_seconds || Math.round(durationMinutes * 60);
   const session = await base44.asServiceRole.entities.WorkoutSession.create({
     athlete_id: conn.athlete_id, created_by_id: athlete.created_by_id, date, sport: VALID_SPORTS.includes(sport) ? sport : 'running',
-    duration_minutes: Math.round(durationMinutes * 100) / 100, duration_seconds: Math.round(durationMinutes * 60),
-    distance_km: distanceKm, avg_hr: avgHr || undefined, max_hr: act.max_heartrate || undefined,
-    source_format: 'webhook', session_trimp: avgHr ? calcTrimp(durationMinutes, avgHr, restHr, maxHr, athlete.sex) : 0,
-    load_source: avgHr ? 'summary' : 'none',
+    duration_minutes: Math.round((sessionSeconds / 60) * 100) / 100, duration_seconds: sessionSeconds,
+    distance_km: measured?.summary?.distance_km || distanceKm,
+    avg_hr: (measured?.avg_hr || avgHr) || undefined,
+    max_hr: (measured?.max_hr || act.max_heartrate) || undefined,
+    source_provider: 'strava', provider_activity_id: String(body.object_id ?? ''),
+    source_format: 'webhook',
+    session_trimp: measured ? measured.load.session_trimp : avgHr ? calcTrimp(durationMinutes, avgHr, restHr, maxHr, athlete.sex) : 0,
+    load_source: measured ? 'stream' : avgHr ? 'summary' : 'none',
+    load_coverage_pct: measured ? measured.load.load_coverage_pct : 0,
     zone_seconds: stravaZones.zone_seconds, zone_method: stravaZones.zone_method, zone_bounds_bpm: stravaZones.zone_bounds_bpm,
+    streams: measured?.streams,
     temperature_c: positiveOrNull(act.average_temp) ?? undefined,
     ...stravaEnergy,
   });
@@ -362,19 +385,19 @@ Deno.serve(async (req) => {
       if (!claimRateLimit(`strava:${ownerId}`, 60, 3600 * 1000)) {
         return Response.json({ error: 'Rate limit exceeded' }, { status: 429 });
       }
-      // Validate Strava's X-Strava-Signature when present (t=<ts>,v1=<hmac> over the raw body,
-      // keyed by STRAVA_CLIENT_SECRET). Strava does not sign every event by default, so the
-      // signature is enforced when provided and the rate limit + owner-resolution gate otherwise.
+      // Do not accept public unsigned notifications as authenticated provider
+      // events. If Strava does not sign this route, push processing is disabled
+      // until a separately verified provider protocol is implemented.
       const sigHeader = req.headers.get('x-strava-signature');
-      if (sigHeader) {
-        const ok = await verifyStravaSignature(sigHeader, raw, env('STRAVA_CLIENT_SECRET'));
-        if (!ok) return Response.json({ error: 'Invalid signature' }, { status: 401 });
-      }
+      const ok = await verifyStravaSignature(sigHeader, raw, env('STRAVA_CLIENT_SECRET'));
+      if (!ok) return Response.json({ error: 'Authenticated webhook signature required' }, { status: 401 });
       return await handleStravaEvent(base44, body);
     }
 
-    // External ingest: ?key= or X-Api-Key header.
-    const apiKey = u.searchParams.get('key') || req.headers.get('x-api-key');
+    // API keys in URLs are unsafe: copied links and access logs can retain
+    // them. Existing keys remain valid only as an X-Api-Key header.
+    if (u.searchParams.has('key')) return Response.json({ error: 'Use X-Api-Key request header, not a URL key.' }, { status: 400 });
+    const apiKey = req.headers.get('x-api-key');
     if (apiKey) return await handleIngest(req, base44, apiKey, body);
 
     // App-user / admin actions via base44.functions.invoke (POST { action }).

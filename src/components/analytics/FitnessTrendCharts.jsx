@@ -27,16 +27,23 @@ function shortDate(s) {
 export default function FitnessTrendCharts({ athleteId }) {
   const [metrics, setMetrics] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [readError,setReadError] = useState(false);
   const [months, setMonths] = useState(6);
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setReadError(false);
     (async () => {
       try {
-        const rows = await base44.entities.DailyMetrics.filter({ athlete_id: athleteId }, "date", 600);
-        if (active) setMetrics(rows || []);
+        const result = await base44.entities.DailyMetrics.filter({ athlete_id: athleteId }, "date", 601);
+        const rows=Array.isArray(result)?result:result?.data;
+        if(!Array.isArray(rows)||rows.length>=601||
+           rows.some(row=>!row||row.athlete_id!==athleteId))
+          throw Error("Unverified metric history");
+        if (active) setMetrics(rows);
       } catch {
-        if (active) setMetrics([]);
+        if (active) {setMetrics([]);setReadError(true);}
       } finally {
         if (active) setLoading(false);
       }
@@ -70,15 +77,20 @@ export default function FitnessTrendCharts({ athleteId }) {
     );
   }
 
+  if(readError)return <Card><CardContent className="space-y-2 py-8">
+    <p role="status" className="text-sm font-medium">Modelled load history is unavailable</p>
+    <p className="text-xs text-muted-foreground">The metric source could not be verified. No trend is shown; your saved workouts are unchanged.</p>
+  </CardContent></Card>;
+
   if (windowed.length === 0) {
     return (
       <Card>
         <CardHeader>
-          <CardTitle className="font-heading flex items-center gap-2"><TrendingUp className="w-4 h-4 text-primary" /> Long-term fitness trends</CardTitle>
-          <CardDescription>Chronic/Acute load and weekly volume over time.</CardDescription>
+          <CardTitle className="font-heading flex items-center gap-2"><TrendingUp className="w-4 h-4 text-primary" /> Modelled training-load history</CardTitle>
+          <CardDescription>Modelled chronic/acute load and recorded weekly TRIMP, when available.</CardDescription>
         </CardHeader>
         <CardContent className="py-10 text-center text-sm text-muted-foreground">
-          No daily metrics yet. Once you sync workouts, CTL/ATL/TSB and weekly volume will populate here.
+          No verified daily metrics in this period. Modelled load requires enough dated, source-classified observations.
         </CardContent>
       </Card>
     );
@@ -88,8 +100,8 @@ export default function FitnessTrendCharts({ athleteId }) {
     <Card>
       <CardHeader className="flex flex-row items-start justify-between gap-3 flex-wrap">
         <div>
-          <CardTitle className="font-heading flex items-center gap-2"><TrendingUp className="w-4 h-4 text-primary" /> Long-term fitness trends</CardTitle>
-          <CardDescription>CTL (fitness) · ATL (fatigue) · TSB (form) and weekly training load.</CardDescription>
+          <CardTitle className="font-heading flex items-center gap-2"><TrendingUp className="w-4 h-4 text-primary" /> Modelled training-load history</CardTitle>
+          <CardDescription>CTL, ATL and TSB are modelled load relationships, not directly measured fitness, fatigue or readiness. Weekly TRIMP is shown separately.</CardDescription>
         </div>
         <div className="flex flex-wrap gap-1">
           {WINDOWS.map((w) => (

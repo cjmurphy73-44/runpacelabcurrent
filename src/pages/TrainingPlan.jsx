@@ -1,4 +1,8 @@
 import React, { useEffect, useState, useCallback } from "react";
+import {useSearchParams} from "react-router-dom";
+import {useQueryClient} from "@tanstack/react-query";
+import {invalidateAthleteTrainingViews} from "@/lib/invalidateAthleteTrainingViews";
+import {loadCurrentAthletePlan} from "@/services/currentTrainingPlan";
 import { base44 } from "@/api/base44Client";
 import { ensureProfileLinked } from "@/lib/profileLinkage";
 import { Button } from "@/components/ui/button";
@@ -9,6 +13,7 @@ import { useCoachInjurySignal } from "@/hooks/useCoachInjurySignal";
 import CoachHoldCard from "@/components/dashboard/CoachHoldCard";
 import OnboardingFlow from "@/components/dashboard/OnboardingFlow";
 import TrainingPlanGenerator from "@/components/trainingplan/TrainingPlanGenerator";
+import PlanWeekFocus from "@/components/trainingplan/PlanWeekFocus";
 import TrainingPlanTimeline from "@/components/trainingplan/TrainingPlanTimeline";
 import TrainingPlanWeeklyBreakdown from "@/components/trainingplan/TrainingPlanWeeklyBreakdown";
 import TrainingPlanExtras from "@/components/trainingplan/TrainingPlanExtras";
@@ -16,6 +21,11 @@ import AthletePlanAdjustmentReview from "@/components/trainingplan/AthletePlanAd
 import { planCommitBlockReason } from "@/lib/planCommitGate";
 
 export default function TrainingPlan() {
+  const queryClient=useQueryClient();
+  const [searchParams]=useSearchParams();
+  const requestedReflection=searchParams.get("reflectionWorkout");
+  const reflectionWorkoutId=typeof requestedReflection==="string"&&
+    /^[A-Za-z0-9_-]{1,128}$/.test(requestedReflection)?requestedReflection:null;
   const [loading, setLoading] = useState(true);
   const [athlete, setAthlete] = useState(null);
   const [plan, setPlan] = useState(null);
@@ -24,6 +34,8 @@ export default function TrainingPlan() {
   const [loadError, setLoadError] = useState(false);
   const [commitError, setCommitError] = useState(null);
   const [retirementIncomplete, setRetirementIncomplete] = useState(false);
+  const [generatedEvidence, setGeneratedEvidence] = useState(null);
+  const [generatedPeriodization, setGeneratedPeriodization] = useState(null);
   const injury = useCoachInjurySignal(athlete?.id);
 
   const load = useCallback(async () => {
@@ -45,11 +57,8 @@ export default function TrainingPlan() {
       if (activeAthlete) {
         await ensureProfileLinked(user, activeAthlete);
         setAthlete(activeAthlete);
-        const [drafts, activePlans] = await Promise.all([
-          base44.entities.TrainingPlan.filter({ athlete_id: activeAthlete.id, status: "draft" }, "-created_date", 1).catch(() => []),
-          base44.entities.TrainingPlan.filter({ athlete_id: activeAthlete.id, status: "active" }, "-created_date", 1).catch(() => []),
-        ]);
-        setPlan(drafts[0] || activePlans[0] || null);
+        const current=await loadCurrentAthletePlan(base44.entities,activeAthlete.id);
+        setPlan(current.plan);
       }
     } catch (e) {
       console.error("TrainingPlan load failed", e);
@@ -70,6 +79,7 @@ export default function TrainingPlan() {
       const res = await base44.functions.invoke("commitTrainingPlan", { plan_id: plan.id });
       if (!res.data?.training_plan) throw new Error("Plan activation was not confirmed.");
       setPlan(res.data.training_plan);
+      await invalidateAthleteTrainingViews(queryClient);
       setRetirementIncomplete(res.data.previous_schedule_retired === false);
     } catch (e) {
       console.error("Commit failed", e);
@@ -127,7 +137,13 @@ export default function TrainingPlan() {
           athleteId={athlete.id}
           athlete={athlete}
           onAthleteUpdated={(updated) => setAthlete(updated)}
-          onGenerated={(newPlan) => { setPlan(newPlan); setShowGenerator(false); }}
+          onGenerated={(newPlan, evidence, periodization) => {
+            setPlan(newPlan);
+            setGeneratedEvidence(evidence || null);
+            setGeneratedPeriodization(periodization || null);
+            void invalidateAthleteTrainingViews(queryClient);
+            setShowGenerator(false);
+          }}
         />
       </div>
     );
@@ -139,6 +155,46 @@ export default function TrainingPlan() {
 
   return (
     <div className="space-y-6">
+      {isDraft && generatedEvidence?.state === "observational_only" && (
+        <section aria-label="Evidence informing this draft" className="rounded-lg border p-4 space-y-2">
+          <h2 className="text-sm font-semibold">Why this draft starts here</h2>
+          <p className="text-sm text-muted-foreground">
+            {generatedEvidence.baseline==="observed_history"
+              ? "The weekly duration baseline comes from your recorded recent sessions."
+              : "Recorded history is insufficient or uncertain. This draft uses a conservative introductory baseline rather than assuming a proven training capacity."}
+          </p>
+          <div className="flex flex-wrap gap-2" aria-label="Recorded sports informing plan">
+            {Object.entries(generatedEvidence.recorded_sports || {})
+              .filter(([,value])=>Number.isInteger(value?.recorded_sessions) &&
+                value.recorded_sessions>0)
+              .map(([sport,value])=>(
+                <span key={sport} className="rounded-md border px-2 py-1 text-xs capitalize">
+                  {sport}: {value.recorded_sessions} saved sessions
+                </span>
+              ))}
+          </div>
+          {generatedEvidence.recording_evidence?.state==="saved_metadata_only" && (
+            <div className="rounded-md bg-muted/40 p-3 space-y-1" aria-label="Recording quality informing this plan">
+              <p className="text-xs font-semibold">Recording quality behind this draft</p>
+              <p className="text-xs text-muted-foreground">
+                {generatedEvidence.recording_evidence.reported_hr_stream_sessions} saved sessions report adequate HR-stream coverage;
+                {" "}{generatedEvidence.recording_evidence.estimated_summary_sessions} were estimated from summaries.
+                {" "}Original-file archival readback is not verified by plan generation.
+              </p>
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            {generatedPeriodization?.guardrails?.baseline_weekly_minutes != null
+              ? `Starting reference: ${generatedPeriodization.guardrails.baseline_weekly_minutes} minutes/week. `
+              : ""}
+            Review each scheduled workout before activating. No automatic changes have been applied.
+          </p>
+          {Array.isArray(generatedEvidence.explanatory_notes) &&
+            generatedEvidence.explanatory_notes.slice(0,4).map((note,index)=>(
+              <p key={index} className="text-xs text-muted-foreground">{note}</p>
+            ))}
+        </section>
+      )}
       {isDraft ? (
         <Alert>
           <Sparkles className="w-4 h-4" />
@@ -177,13 +233,11 @@ export default function TrainingPlan() {
         >
           Current coaching status
         </h2>
-        <CoachHoldCard injury={injury} swappedLabel="A running hold is not clearance to substitute cycling, swimming or strength training. Confirm restrictions with your coach or clinician." />
+        <CoachHoldCard injury={injury} swappedLabel="The running restriction remains active. Saved sessions have not been automatically replaced or approved." />
       </section>
 
-      {!isDraft && (
-        <AthletePlanAdjustmentReview athleteId={athlete.id} disabled={Boolean(commitBlockReason)} onApplied={load} />
-      )}
-
+      {!isDraft&&<PlanWeekFocus athleteId={athlete.id} plan={plan} injury={injury}/>}
+      {isDraft&&<p className="text-xs text-muted-foreground">Review this draft separately from your current active calendar.</p>}
       <section aria-labelledby="plan-context" className="space-y-3">
         <div className="space-y-1">
           <h2
@@ -207,6 +261,14 @@ export default function TrainingPlan() {
         <TrainingPlanWeeklyBreakdown weeklyPlans={plan.weekly_plans || []} />
         <TrainingPlanExtras plan={plan} />
       </section>
+      {!isDraft && (
+        <AthletePlanAdjustmentReview
+          reflectionWorkoutId={reflectionWorkoutId}
+          athleteId={athlete.id}
+          disabled={Boolean(commitBlockReason) || injury.level !== "none"}
+          onApplied={load}
+        />
+      )}
       <div><HelpLink section="plans" label="How training plans work" /></div>
     </div>
   );

@@ -4,7 +4,7 @@ import { workoutLoadPresentation } from "../workoutLoadPresentation";
 describe("workout load provenance", () => {
   it("labels per-second-derived load as measured", () => {
     expect(workoutLoadPresentation({ session_trimp: 43.6, load_source: "stream" })).toEqual({
-      label: "Measured recording", amount: "44 TRIMP", measured: true,
+      label: "Stream-derived load", amount: "44 TRIMP", measured: true,
     });
   });
 

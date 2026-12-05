@@ -1,6 +1,8 @@
 import { isRecordId } from './ownership.ts';
 import { assertPaidPlan } from './planGate.ts';
-import { claimRateLimit } from './rateLimit.ts';
+import { claimAiAllowance } from './aiGuard.ts';
+import { resolveAthleteIntelligenceOwner } from './resolveAthleteIntelligenceOwner.ts';
+import { athleteRowsFromResponse, readScopedAthleteRows } from './readScopedAthleteRows.ts';
 import { buildBriefingEvidence, deterministicBriefing, briefingIsGrounded } from './dashboardBriefingEvidence.ts';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
@@ -8,17 +10,9 @@ const reply = (obj: any, status = 200) => Response.json(obj, { status, headers: 
 const FIELDS_WORKOUT = ['id', 'athlete_id', 'date', 'sport', 'duration_seconds', 'duration_minutes'];
 const FIELDS_METRICS = ['athlete_id', 'date', 'calculated_ctl', 'readiness_score'];
 const FIELDS_COACH = ['athlete_id', 'created_date', 'content_text', 'message_type'];
-const WINDOW = 90 * 86400000;
-async function scoped(entity: any, athleteId: string, earliest: string, fields: string[], limit = 250) {
-  if (!entity?.filter) throw new Error('source_missing');
-  const rows = await entity.filter({ athlete_id: athleteId, date: { $gte: earliest } }, '-date', limit + 1, 0, fields);
-  if (!Array.isArray(rows) || rows.length > limit ||
-    rows.some((r: any) => r?.athlete_id !== athleteId)) throw new Error('scoped_read_unavailable');
-  return rows;
-}
 async function coachMessages(entity: any, athleteId: string) {
   if (!entity?.filter) throw new Error('coach_messages_unavailable');
-  const rows = await entity.filter({ athlete_id: athleteId }, '-created_date', 31, 0, FIELDS_COACH);
+  const rows = athleteRowsFromResponse(await entity.filter({ athlete_id: athleteId }, '-created_date', 31, 0, FIELDS_COACH));
   if (!Array.isArray(rows) || rows.length > 30 ||
     rows.some((r: any) => r?.athlete_id !== athleteId)) throw new Error('coach_messages_unavailable');
   return rows;
@@ -53,34 +47,42 @@ export async function handleCoachBriefing(base44: any, req: Request) {
     return reply({ error: 'Only athlete_id is accepted' }, 400);
   }
   try {
-    const athlete = await base44.asServiceRole.entities.AthleteProfile.get(athleteId).catch(() => null);
-    if (!athlete || athlete.id !== athleteId || athlete.created_by_id !== user.id) {
+    const athlete = await resolveAthleteIntelligenceOwner(base44, user, athleteId);
+    if (!athlete) {
       return reply({ error: 'Athlete not found' }, 404);
     }
     const gate = await assertPaidPlan(base44, user);
     if (!gate.ok) return reply({ error: 'Briefing requires Pro', plan: gate.plan }, 402);
-    const earliest = new Date(Date.now() - WINDOW).toISOString().slice(0, 10);
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+    const earliest = new Date(now - 13 * 86_400_000).toISOString().slice(0, 10);
+    const recoveryEarliest = new Date(now - 86_400_000).toISOString().slice(0, 10);
     const entities = base44.asServiceRole.entities;
     const [workouts, metrics, messages] = await Promise.all([
-      scoped(entities.WorkoutSession, athleteId, earliest, FIELDS_WORKOUT),
-      scoped(entities.DailyMetrics, athleteId, earliest, FIELDS_METRICS),
+      readScopedAthleteRows(entities.WorkoutSession, athleteId, earliest, FIELDS_WORKOUT, 1000, today),
+      readScopedAthleteRows(entities.DailyMetrics, athleteId, recoveryEarliest, FIELDS_METRICS, 250, today, false),
       coachMessages(entities.CoachMessage, athleteId),
     ]);
-    const today = new Date().toISOString().slice(0, 10);
     const evidence = buildBriefingEvidence(athlete, workouts, metrics, messages, today);
     if (evidence.state !== 'observational_only') return reply({ error: 'Evidence unavailable' }, 503);
     const fallback = deterministicBriefing(evidence);
     if (!fallback) return reply({ error: 'Evidence unavailable' }, 503);
     if (evidence.sessions_last_14d === 0) {
       return reply({ success: true, result: fallback, evidence_status: fallback.confidence,
-        source: 'deterministic', as_of: today, message: 'No saved workouts in the last 14 days' });
+        source: 'deterministic', as_of: today, generated_at: new Date().toISOString(), message: 'No saved workouts in the last 14 days' });
     }
-    if (!claimRateLimit(`briefing:${user.id}`, 12, 86400000)) return reply({ error: 'Briefing limit reached' }, 429);
     let result = fallback;
     let source = 'deterministic';
     try {
+      const prompt = safeBriefingPrompt(evidence);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prompt));
+      const requestKey = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      const claim = await claimAiAllowance(base44, {
+        action: 'coach_briefing', athleteId, userId: user.id, requestKey,
+      });
+      if (!claim.ok || claim.duplicate || !claim.eventId) throw new Error('briefing_ai_unavailable');
       const candidate = await base44.asServiceRole.integrations.Core.InvokeLLM({
-        prompt: safeBriefingPrompt(evidence),
+        prompt,
         response_json_schema: { type: 'object', properties: {
           assessment: { type: 'string' }, next_step: { type: 'string' },
         }, required: ['assessment', 'next_step'] },
@@ -92,7 +94,7 @@ export async function handleCoachBriefing(base44: any, req: Request) {
     } catch {
       // Privacy-safe, evidence-bound deterministic fallback remains available.
     }
-    return reply({ success: true, result, source, as_of: today, evidence_status: fallback.confidence });
+    return reply({ success: true, result, source, as_of: today, generated_at: new Date().toISOString(), evidence_status: fallback.confidence });
   } catch {
     // Fail closed, including if the coach message source is unavailable.
     return reply({ error: 'Verified coaching evidence unavailable' }, 503);

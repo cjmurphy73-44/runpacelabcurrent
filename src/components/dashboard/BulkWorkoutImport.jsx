@@ -1,7 +1,11 @@
 import React, { useId, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { invalidateAthleteTrainingViews } from "@/lib/invalidateAthleteTrainingViews";
 import { Link } from "react-router-dom";
 import { summarizeBulkIngestResponse } from "@/lib/bulkIngestOutcome";
+import { trackWorkoutIngestion } from "@/lib/workoutIngestionAnalytics";
 import { base44 } from "@/api/base44Client";
+import { SPORT_OPTIONS } from "@/lib/sportCatalog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,13 +13,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Card, CardContent } from "@/components/ui/card";
 import { FolderOpen, AlertTriangle } from "lucide-react";
 
-const BATCH_SIZE = 5;
-
 function isSupportedFile(name) {
   return /\.(fit|tcx|csv)$/i.test(name);
 }
 
 export default function BulkWorkoutImport({ athleteId }) {
+  const queryClient = useQueryClient();
   const [fileList, setFileList] = useState([]);
   const [skippedCount, setSkippedCount] = useState(0);
   const [sport, setSport] = useState("running");
@@ -63,28 +66,31 @@ export default function BulkWorkoutImport({ athleteId }) {
 
     let createdCount = 0;
     let workoutId = null;
+    const savedWorkouts = new Map();
     let duplicateCount = 0;
     const allErrors = [];
-    const totalBatches = Math.ceil(fileList.length / BATCH_SIZE);
+    const totalBatches = fileList.length;
 
     for (let b = 0; b < totalBatches; b++) {
       setProgress({ phase: "importing", current: b + 1, total: totalBatches });
-      const batch = fileList.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+      const file = fileList[b];
       try {
-        const fileEntries = [];
-        for (const f of batch) {
-          const { file_url } = await base44.integrations.Core.UploadFile({ file: f });
-          fileEntries.push({ file_url, file_name: f.name, sport });
+        if (file.size > 2 * 1024 * 1024) {
+          allErrors.push({ file_name: file.name, error: "Workout files must be 2 MiB or smaller." });
+          continue;
         }
-        const res = await base44.functions.invoke("bulkIngestWorkouts", { athlete_id: athleteId, files: fileEntries });
+        const res = await base44.functions.invoke("bulkIngestWorkouts", { athlete_id: athleteId, file, sport });
         const outcome = summarizeBulkIngestResponse(res?.data);
         // A failed batch can still have successfully persisted sessions.
         createdCount += outcome.created;
         if (outcome.workoutId) workoutId = outcome.workoutId;
+        for (const workout of outcome.savedWorkouts ?? []) {
+          if (savedWorkouts.size < 20) savedWorkouts.set(workout.id, workout);
+        }
         duplicateCount += outcome.duplicates;
         allErrors.push(...outcome.failures);
-      } catch (err) {
-        allErrors.push({ file_name: `Batch ${b + 1}`, error: err.message });
+      } catch {
+        allErrors.push({ file_name: file.name, error: "Import could not be confirmed. Check Workouts before retrying." });
       }
     }
 
@@ -92,12 +98,13 @@ export default function BulkWorkoutImport({ athleteId }) {
       created: createdCount,
       duplicates: duplicateCount,
       errors: allErrors,
-      workoutId: createdCount === 1 ? workoutId : null,
+      workoutId: createdCount === 1 && !savedWorkouts.size ? workoutId : null,
+      savedWorkouts: [...savedWorkouts.values()],
     });
 
     const outcome = [
       `${createdCount} saved`,
-      duplicateCount > 0 && `${duplicateCount} duplicate${duplicateCount === 1 ? "" : "s"} skipped`,
+      duplicateCount > 0 && `${duplicateCount} already imported`,
       allErrors.length > 0 && `${allErrors.length} to review`,
     ].filter(Boolean).join(" · ");
     setStatus({
@@ -110,13 +117,17 @@ export default function BulkWorkoutImport({ athleteId }) {
       if (fileInputRef.current) fileInputRef.current.value = "";
       if (folderInputRef.current) folderInputRef.current.value = "";
     }
-    if (createdCount > 0) await refreshTrainingLoad();
+    if (createdCount > 0) {
+      trackWorkoutIngestion("file", createdCount);
+      await refreshTrainingLoad();
+      await invalidateAthleteTrainingViews(queryClient);
+    }
     setBusy(false);
     setProgress(null);
   };
 
   const buttonLabel = progress
-      ? `Processing batch ${progress.current}/${progress.total}…`
+      ? `Importing file ${progress.current}/${progress.total}…`
     : fileList.length ? `Import ${fileList.length} file${fileList.length === 1 ? "" : "s"}` : "Import files";
 
   return (
@@ -169,13 +180,9 @@ export default function BulkWorkoutImport({ athleteId }) {
             <Select value={sport} onValueChange={setSport} disabled={busy || loadRefresh === "refreshing"}>
               <SelectTrigger id={sportId} className="mt-1 min-h-11"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="running">Running</SelectItem>
-                <SelectItem value="walking">Walking</SelectItem>
-                <SelectItem value="cycling">Cycling</SelectItem>
-                <SelectItem value="swimming">Swimming</SelectItem>
-                <SelectItem value="strength">Strength</SelectItem>
-                <SelectItem value="triathlon">Triathlon</SelectItem>
-                <SelectItem value="other">Other</SelectItem>
+                {SPORT_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -205,6 +212,22 @@ export default function BulkWorkoutImport({ athleteId }) {
                   )}
                   <Button asChild variant="outline" size="sm"><Link to="/workouts">Open workout history</Link></Button>
                 </div>
+              )}
+              {resultsSummary.savedWorkouts.length > 0 && (
+                <ul aria-label="Saved workouts" className="divide-y rounded-md border">
+                  {resultsSummary.savedWorkouts.map(workout => (
+                    <li key={workout.id} className="flex flex-wrap items-center justify-between gap-x-3 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-sm capitalize">{workout.sport?.replaceAll("_", " ") ?? "Workout"}{workout.date && ` · ${workout.date}`}</p>
+                        <p className="text-xs text-muted-foreground">{workout.summaryOnly ? "Summary saved" : "Saved"}</p>
+                      </div>
+                      <Link className="inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4"
+                        to={`/workouts/${encodeURIComponent(workout.id)}${workout.summaryOnly ? "#recording" : ""}`}>
+                        Review workout
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
               )}
               {loadRefresh && (
                 <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

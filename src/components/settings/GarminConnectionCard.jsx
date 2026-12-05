@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { useQueryClient } from "@tanstack/react-query";
+import { summarizeProviderSyncResult } from "@/lib/providerSyncResult";
 import { Button } from "@/components/ui/button";
 import {
   Watch, Loader2, Link2, CheckCircle2, RefreshCw, Unlink, AlertTriangle,
@@ -18,6 +20,7 @@ function whenLabel(iso) {
 }
 
 export default function GarminConnectionCard({ athleteId }) {
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
@@ -25,7 +28,6 @@ export default function GarminConnectionCard({ athleteId }) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [error, setError] = useState(null);
   const [info, setInfo] = useState(null);
-
   const [consentLink, setConsentLink] = useState(null);
   const returnPending = useRef(false);
 
@@ -98,19 +100,20 @@ export default function GarminConnectionCard({ athleteId }) {
     try {
       const res = await base44.functions.invoke("garminSync", { action: "sync_historical" });
       const data = res?.data || res;
-      if (data?.error) {
-        setError(data.error);
+      const outcome = summarizeProviderSyncResult(data, "Garmin", "sync_historical");
+      if (outcome.workouts || outcome.recovery) {
+        await Promise.allSettled([
+          queryClient.invalidateQueries({ queryKey: ["athlete-understanding-readonly-v5"] }),
+          queryClient.invalidateQueries({ queryKey: ["workouts"] }),
+          queryClient.invalidateQueries({ queryKey: ["daily-metrics"] }),
+        ]);
+      }
+      if (outcome.issues.length) {
+        setError(`Sync incomplete. ${outcome.workouts} workouts and ${outcome.recovery} recovery days confirmed. ${outcome.issues.join(" · ")}`);
+      } else if (!outcome.workouts && !outcome.recovery) {
+        setInfo("Already up to date. No new workouts or recovery days found.");
       } else {
-        const imported = Number(data?.imported || 0);
-        const recovery = Number(data?.recovery_imported || 0);
-        if (!imported && !recovery) {
-          setInfo("Already up to date, no new workouts or recovery days since the last sync.");
-        } else {
-          const parts = [];
-          if (imported) parts.push(`${imported} workout${imported === 1 ? "" : "s"}`);
-          if (recovery) parts.push(`${recovery} recovery day${recovery === 1 ? "" : "s"}`);
-          setInfo(`Imported ${parts.join(" and ")}.`);
-        }
+        setInfo(`Imported ${outcome.workouts} workouts and ${outcome.recovery} recovery days. Training evidence will refresh.`);
       }
       await loadStatus();
     } catch (e) {
@@ -198,13 +201,13 @@ export default function GarminConnectionCard({ athleteId }) {
           )}
         </div>
       </div>
+      {error && <p className="text-sm text-destructive">{error}</p>}
       {consentLink && (
         <a className="text-sm font-medium text-primary underline" href={consentLink} target="_blank" rel="noopener noreferrer"
           onClick={() => { returnPending.current = true; }}>
           Open Garmin consent
         </a>
       )}
-      {error && <p className="text-sm text-destructive">{error}</p>}
       {info && <p className="text-sm text-primary break-words">{info}</p>}
       <p className="text-xs text-muted-foreground">
         Prefer not to connect an account? Export a <span className="font-medium">.fit</span> or{" "}

@@ -31,14 +31,16 @@ export default function RecoveryOcrDropzone({ athleteId }) {
     const id = ++uid;
     setQueue((q) => [...q, { id, name: file.name, status: "uploading" }]);
     try {
-      const upload = await base44.integrations.Core.UploadFile({ file });
-      const image_url = upload?.file_url;
-      if (!image_url) throw new Error("Upload failed, no file URL returned.");
-      setQueue((q) => q.map((it) => (it.id === id ? { ...it, image_url, status: "reading" } : it)));
-      const res = await base44.functions.invoke("parseRecoveryScreenshot", { image_url });
+      // Recovery screenshots are personal health data: stored privately and read only
+      // through the OCR endpoint, which returns a short-lived preview URL for review.
+      const upload = await base44.integrations.Core.UploadPrivateFile({ file });
+      const file_uri = upload?.file_uri;
+      if (!file_uri) throw new Error("Upload failed, no file reference returned.");
+      setQueue((q) => q.map((it) => (it.id === id ? { ...it, status: "reading" } : it)));
+      const res = await base44.functions.invoke("parseRecoveryScreenshot", { file_uri });
       const parsed = res?.data;
-      if (!parsed) throw new Error("OCR returned no data.");
-      setQueue((q) => q.map((it) => (it.id === id ? { ...it, parsed, status: "ready" } : it)));
+      if (!parsed || parsed.error) throw new Error(parsed?.error || "OCR returned no data.");
+      setQueue((q) => q.map((it) => (it.id === id ? { ...it, parsed, image_url: parsed.image_url || null, status: "ready" } : it)));
     } catch (e) {
       setQueue((q) => q.map((it) => (it.id === id ? { ...it, status: "error", error: e?.message || "Failed" } : it)));
     }

@@ -18,9 +18,10 @@ export default function PublicFooter() {
             <Link to="/refund">Refunds</Link>
           </nav>
         </div>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          © {new Date().getFullYear()} TrainPaceLab. TrainPaceLab does not provide medical advice. For injury or health concerns, consult a healthcare professional.
-        </p>
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-x-5 gap-y-2 border-t border-border/70 pt-4 text-xs leading-relaxed text-muted-foreground">
+          <p>Understand your training. Own your progress.</p>
+          <p>© {new Date().getFullYear()} TrainPaceLab. Training estimates are not medical advice.</p>
+        </div>
       </div>
     </footer>
   );

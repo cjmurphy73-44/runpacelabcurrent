@@ -28,6 +28,29 @@ describe('matched-effort descriptive comparisons', () => {
     });
   });
 
+  it('uses one matched pair per date and reports the spread of within-athlete changes', () => {
+    const rows = [
+      ride('a', 56, 200), ride('a-repeat', 56, 200), ride('b', 42, 200), ride('c', 28, 200),
+      ride('d', 21, 210), ride('e', 14, 220), ride('f', 0, 230),
+    ];
+    expect(compareMatchedEffort(rows, reference, 'cycling')).toMatchObject({
+      state: 'descriptive_only',
+      paired_change: { count: 3, median_percent: 10, min_percent: 5, max_percent: 15 },
+    });
+  });
+
+  it('withholds a comparison when opposite sides of the anchor band cannot form pairs', () => {
+    const rows = [
+      run('o1', 55, 6, { avg_hr: 145 }), run('o2', 50, 6, { avg_hr: 149 }),
+      run('o3', 45, 6, { avg_hr: 151 }), run('o4', 40, 6, { avg_hr: 155 }),
+      run('r1', 20, 6.3, { avg_hr: 155 }), run('r2', 15, 6.3, { avg_hr: 155 }),
+      run('r3', 10, 6.3, { avg_hr: 155 }),
+    ];
+    expect(compareMatchedEffort(rows, reference, 'running')).toMatchObject({
+      state: 'insufficient_comparable_sessions', reason: 'insufficient_matched_dates', matched_pairs: 1,
+    });
+  });
+
   it('uses power instead of outdoor speed for cycling', () => {
     const got = compareMatchedEffort([
       ride('a', 56, 200), ride('b', 42, 200), ride('c', 28, 200),

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { SPORT_OPTIONS } from "@/lib/sportCatalog";
 import {
   Dialog,
   DialogContent,
@@ -14,15 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 
-const SPORTS = [
-  { value: "running", label: "Run" },
-  { value: "walking", label: "Walking" },
-  { value: "cycling", label: "Bike" },
-  { value: "swimming", label: "Swim" },
-  { value: "strength", label: "Strength" },
-  { value: "triathlon", label: "Multisport" },
-  { value: "other", label: "Other" },
-];
+const SPORTS = SPORT_OPTIONS;
 
 export default function EditWorkoutModal({ workout, open, onClose, onSaved }) {
   const { toast } = useToast();

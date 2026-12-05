@@ -5,7 +5,6 @@ import { handleCoachBriefing, safeBriefingPrompt } from '../../../base44/shared/
 vi.mock('../../../base44/shared/planGate.ts', () => ({
   assertPaidPlan: vi.fn(async () => ({ ok: true, plan: 'pro' })),
 }));
-vi.mock('../../../base44/shared/rateLimit.ts', () => ({ claimRateLimit: vi.fn(() => true) }));
 
 const today = new Date().toISOString().slice(0, 10);
 const lastWeek = new Date(Date.now() - 9 * 86400000).toISOString().slice(0, 10);
@@ -24,6 +23,13 @@ function fixture(user = 'ownerA', options: { foreign?: boolean; failMessages?: b
         WorkoutSession: { filter: vi.fn(async () => options.noActivity ? [] : [
           workout('w1', today, options.foreign ? 'athleteB' : 'athleteA'), workout('w2', lastWeek),
         ]) },
+        AiUsageEvent: {
+          filter: vi.fn(async () => calls.writes),
+          create: vi.fn(async event => {
+            calls.writes.push(event);
+            return { id: 'usage-claim' };
+          }),
+        },
         DailyMetrics: { filter: vi.fn(async () => [{ athlete_id: 'athleteA', date: today, calculated_ctl: 38 }]) },
         CoachMessage: { filter: vi.fn(async () => {
           if (options.failMessages) throw Error('source missing');
@@ -84,6 +90,23 @@ describe('Dashboard injury-aware briefing synthetic HTTP acceptance', () => {
   it('fails closed when coach restriction messages cannot be checked', async () => {
     const t = fixture('ownerA', { failMessages: true });
     expect((await t.run({ athlete_id: 'athleteA' })).status).toBe(503);
+    expect(t.calls.llm).toHaveLength(0);
+  });
+  it('does not spend twice on immediately repeated evidence', async () => {
+    const t = fixture();
+    expect((await t.run({ athlete_id: 'athleteA' })).status).toBe(200);
+    const repeated = await t.run({ athlete_id: 'athleteA' });
+    expect(repeated.status).toBe(200);
+    expect(repeated.json.source).toBe('deterministic');
+    expect(t.calls.writes).toHaveLength(1);
+    expect(t.calls.llm).toHaveLength(1);
+  });
+  it('keeps the briefing available with no model call when the shared ledger is down', async () => {
+    const t = fixture();
+    t.base44.asServiceRole.entities.AiUsageEvent.filter.mockRejectedValueOnce(new Error('ledger down'));
+    const result = await t.run({ athlete_id: 'athleteA' });
+    expect(result.status).toBe(200);
+    expect(result.json.source).toBe('deterministic');
     expect(t.calls.llm).toHaveLength(0);
   });
   it('uses deterministic summary and no LLM when recent sessions absent', async () => {

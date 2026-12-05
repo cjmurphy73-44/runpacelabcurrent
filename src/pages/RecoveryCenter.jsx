@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import PageShell from "@/components/layout/PageShell";
 import SectionHeading from "@/components/layout/SectionHeading";
 import RecoveryCenterView from "@/components/RecoveryCenterView";
 import { FitnessProvider } from "@/context/FitnessContext";
 import { HeartPulse, Loader2 } from "lucide-react";
+import {Button} from "@/components/ui/button";
 import HelpLink from "@/components/guide/HelpLink";
 
 export default function RecoveryCenter() {
   const [athlete, setAthlete] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed,setLoadFailed]=useState(false);
 
   useEffect(() => {
     (async () => {
@@ -18,6 +21,7 @@ export default function RecoveryCenter() {
         setAthlete(res.data?.athlete || null);
       } catch {
         setAthlete(null);
+        setLoadFailed(true);
       }
       setLoading(false);
     })();
@@ -30,6 +34,13 @@ export default function RecoveryCenter() {
       </div>
     );
   }
+
+  if (loadFailed) return <PageShell maxWidth="max-w-5xl">
+    <div role="alert" className="space-y-3 rounded-md border p-4">
+      <p>Recovery could not verify your athlete profile. No empty health history has been inferred.</p>
+      <Button variant="outline" onClick={()=>window.location.reload()}>Retry</Button>
+    </div>
+  </PageShell>;
 
   if (!athlete) {
     return (
@@ -53,6 +64,10 @@ export default function RecoveryCenter() {
           icon={HeartPulse}
         />
         <RecoveryCenterView athleteId={athlete.id} />
+        <Link to="/settings#private-health-journal"
+          className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4">
+          Private health journal
+        </Link>
         <div className="mt-4"><HelpLink section="recovery" label="How recovery data works" /></div>
       </PageShell>
     </FitnessProvider>

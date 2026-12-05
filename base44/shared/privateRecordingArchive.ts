@@ -1,3 +1,5 @@
+import { athleteRowsFromResponse } from './readScopedAthleteRows.ts';
+
 // Store original recording bytes in isolated, immutable upload attempts. A manifest is
 // published only after reading back every part. Concurrent attempts use different
 // IDs, so failed or interleaved writes cannot assemble into a valid recording.
@@ -49,7 +51,7 @@ async function readParts(store: ArchiveStore, scope: Scope, manifest: Manifest, 
     byte_count > MAX_PRIVATE_RECORDING_BYTES || ![PART_BYTES, LEGACY_PART_BYTES].includes(partBytes) ||
     part_count !== Math.ceil(byte_count / partBytes) ||
     !/^[0-9a-f]{64}$/.test(sha256)) throw new Error('Invalid recording archive manifest');
-  const parts = await store.filter({ ...scope, attempt_id, kind: 'part' }, 'part_index', MAX_PARTS + 1);
+  const parts = athleteRowsFromResponse(await store.filter({ ...scope, attempt_id, kind: 'part' }, 'part_index', MAX_PARTS + 1));
   if (!Array.isArray(parts) || parts.length !== part_count) throw new Error('Incomplete recording archive');
 
   const bytes = new Uint8Array(byte_count);
@@ -73,9 +75,9 @@ export async function readPrivateRecording(
   newest = true,
   sha256?: string,
 ) {
-  const manifests = await store.filter({
+  const manifests = athleteRowsFromResponse(await store.filter({
     ...scope, kind: 'manifest', ...(sha256 ? { sha256 } : {}),
-  }, newest ? '-created_date' : 'created_date', 1);
+  }, newest ? '-created_date' : 'created_date', 1));
   if (!Array.isArray(manifests) || manifests.length > 1) throw new Error('Invalid recording archive lookup');
   if (!manifests.length) return null;
   const manifest = manifests[0];
@@ -121,8 +123,8 @@ export async function savePrivateRecording(
   } catch {
     // A timed-out write may have committed. Verify publication for this attempt.
   }
-  const confirmed = await store.filter({ ...scope, kind: 'manifest', attempt_id }, '-created_date', 2);
-  if (confirmed.length !== 1 || !sameScope(confirmed[0], scope) ||
+  const confirmed = athleteRowsFromResponse(await store.filter({ ...scope, kind: 'manifest', attempt_id }, '-created_date', 2));
+  if (!confirmed || confirmed.length !== 1 || !sameScope(confirmed[0], scope) ||
     confirmed[0].kind !== 'manifest' || confirmed[0].attempt_id !== attempt_id ||
     confirmed[0].part_count !== manifest.part_count || confirmed[0].byte_count !== manifest.byte_count ||
       confirmed[0].part_bytes !== manifest.part_bytes ||

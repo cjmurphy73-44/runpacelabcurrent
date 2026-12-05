@@ -1,5 +1,8 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.40';
 import { num, clampHr, toDateKey, parseLlmResult, flagLowConfidenceFields } from '../../shared/ocrHelpers.ts';
+import { getAuthorizedAthlete, getOwnedAthlete } from '../../shared/ownership.ts';
+import { claimAiAllowance } from '../../shared/aiGuard.ts';
+import { bindAthleteUpload, signedUrlForFile } from '../../shared/privateFiles.ts';
 
 export default async function(req) {
   try {
@@ -8,16 +11,40 @@ export default async function(req) {
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
     const body = await req.json().catch(() => ({}));
-    const { image_url } = body;
-    if (!image_url || typeof image_url !== 'string') {
-      return Response.json({ error: 'Invalid parameters', details: { image_url: 'missing' } }, { status: 400 });
+    const { file_uri, athlete_id: requestedAthleteId } = body;
+
+    // Recovery screenshots are personal health data and are stored privately. Only a
+    // private storage reference is accepted; an arbitrary URL is refused.
+    if (!file_uri || typeof file_uri !== 'string' || /^https?:\/\//i.test(file_uri)) {
+      return Response.json(
+        { error: 'Invalid parameters', details: { file_uri: 'a private upload reference is required' } },
+        { status: 400 },
+      );
     }
 
-    let athlete_id;
-    try {
-      const profiles = await base44.entities.AthleteProfile.filter({ created_by_id: user.id });
-      if (profiles && profiles.length > 0) athlete_id = profiles[0].id;
-    } catch { /* best-effort — OCR can run before a profile exists */ }
+    const athlete = requestedAthleteId
+      ? await getAuthorizedAthlete(base44, user, requestedAthleteId)
+      : await getOwnedAthlete(base44, user.id);
+    if (!athlete) return Response.json({ error: 'No athlete profile found' }, { status: 404 });
+
+    const binding = await bindAthleteUpload(base44, {
+      athleteId: athlete.id,
+      fileUri: file_uri,
+      kind: 'recovery_screenshot',
+      userId: user.id,
+    });
+    if (!binding.ok) return Response.json({ error: binding.reason || 'Upload not allowed' }, { status: 403 });
+
+    // Recovery OCR stays available on every plan (it is not a Pro-gated feature), but
+    // the durable per-athlete daily cap bounds model spend either way.
+    const allowance = await claimAiAllowance(base44, {
+      action: 'parse_recovery_screenshot',
+      athleteId: athlete.id,
+      userId: user.id,
+    });
+    if (!allowance.ok) {
+      return Response.json({ error: 'Recovery screenshot OCR limit reached for today. Try again tomorrow.' }, { status: 429 });
+    }
 
     const prompt = [
       'You are a precise recovery-screenshot OCR engine.',
@@ -48,9 +75,9 @@ export default async function(req) {
       required: ['confidence_score', 'flagged_fields'],
     };
 
-    const llmRes = await base44.integrations.Core.InvokeLLM({
+    const llmRes = await base44.asServiceRole.integrations.Core.InvokeLLM({
       prompt,
-      file_urls: [image_url],
+      file_urls: [file_uri],
       response_json_schema,
     });
 
@@ -71,12 +98,16 @@ export default async function(req) {
     const confidence = flagLowConfidenceFields(
       parsed,
       ['hrv', 'sleep_score', 'sleep_duration_hours', 'resting_hr', 'readiness_score'],
-      flagged
+      flagged,
     );
 
+    // Short-lived signed URL so the review dialog can show the athlete their own
+    // screenshot. Nothing durable is returned or stored.
+    const preview_url = await signedUrlForFile(base44, file_uri, 300).catch(() => null);
+
     return Response.json({
-      athlete_id,
-      image_url,
+      athlete_id: athlete.id,
+      image_url: preview_url,
       date,
       hrv: hrv > 0 ? Math.round(hrv * 10) / 10 : null,
       sleep_score: sleep_score > 0 ? Math.round(sleep_score) : null,

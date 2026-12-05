@@ -6,7 +6,7 @@ import RecordingIntervals from "@/components/workout/RecordingIntervals";
 import WorkoutZonePanel from "@/components/workout/WorkoutZonePanel";
 import { useAuth } from "@/lib/AuthContext";
 
-export default function CorosOriginalRecording({ workout, athlete, hasInlineRecording, hasCompleteInlineRecording, onRestored }) {
+export default function CorosOriginalRecording({ workout, athlete, hasInlineRecording, hasCompleteInlineRecording, onRestored, onVerified }) {
   const { user } = useAuth();
   const { data: result, isFetching, error, refetch } = useQuery({
     queryKey: ["coros-recording-analysis", user?.id, workout.id, workout.provider_activity_id],
@@ -35,6 +35,7 @@ export default function CorosOriginalRecording({ workout, athlete, hasInlineReco
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" disabled={isFetching || !user?.id} onClick={async () => {
             const { data } = await refetch();
+            if (data?.status==="verified")onVerified?.();
             if (data?.restored_workout) onRestored?.(data.restored_workout, data.training_load_refreshed);
           }}>
             {isFetching ? "Verifying the recording…" : "Load original COROS recording"}

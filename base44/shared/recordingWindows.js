@@ -12,7 +12,7 @@ export function summarizeRecordingCoverage(session) {
   let previous = -Infinity;
   let covered = 0;
   for (const point of points) {
-    const time = Number(point?.time);
+    const time = point?.time;
     if (!Number.isFinite(time) || time < 0 || time <= previous) return null;
     if (previous !== -Infinity) {
       const dt = time - previous;
@@ -37,8 +37,9 @@ export function summarizeRecordingCoverage(session) {
 // metres in the persisted FIT/TCX stream, not kilometres.
 export function summarizeRecordingWindows(stream, intervalSeconds = 600) {
   if (!Array.isArray(stream) || stream.length < 2 || ![300, 600].includes(intervalSeconds)) return [];
-  const start = Number(stream[0].time);
-  const end = Number(stream[stream.length - 1].time);
+  const start = stream[0]?.time;
+  const end = stream[stream.length - 1]?.time;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0) return [];
   const bucketCount = Math.ceil((end - start) / intervalSeconds);
   if (bucketCount <= 0 || bucketCount > 288) return [];
   const buckets = Array.from({ length: bucketCount }, (_, index) => ({
@@ -49,9 +50,10 @@ export function summarizeRecordingWindows(stream, intervalSeconds = 600) {
   }));
   for (let i = 1; i < stream.length; i++) {
     const a = stream[i - 1], b = stream[i];
-    const t0 = Number(a.time) - start, t1 = Number(b.time) - start;
+    if (!Number.isFinite(a?.time) || !Number.isFinite(b?.time) || b.time <= a.time) return [];
+    const t0 = a.time - start, t1 = b.time - start;
     const dt = t1 - t0;
-    if (!Number.isFinite(dt) || dt <= 0 || dt > 10) continue;
+    if (dt > 10) continue;
     const hr = Number(b.heart_rate);
     const validHr = b.heart_rate != null && Number.isFinite(hr) && hr >= 30 && hr <= 250;
     const v = Number(b.speed);
@@ -83,7 +85,10 @@ export function summarizeRecordingWindows(stream, intervalSeconds = 600) {
     index: b.index + 1,
     startSeconds: b.startSeconds,
     durationSeconds: b.durationSeconds,
-    hrCoverage: b.durationSeconds ? b.hrSeconds / b.durationSeconds : 0,
+    hrCoverage: b.hrSeconds / b.durationSeconds,
+    distanceCoverage: b.distanceSeconds / b.durationSeconds,
+    speedCoverage: b.speedSeconds / b.durationSeconds,
+    powerCoverage: b.powerSeconds / b.durationSeconds,
     avgHr: b.hrSeconds >= b.durationSeconds * 0.8 && b.durationSeconds > 0
       ? Math.round(b.hrWeighted / b.hrSeconds) : null,
     avgPowerWatts: b.powerSeconds >= b.durationSeconds * 0.8 && b.durationSeconds > 0
@@ -91,7 +96,7 @@ export function summarizeRecordingWindows(stream, intervalSeconds = 600) {
     distanceKm: b.distanceSeconds >= b.durationSeconds * 0.8 && b.durationSeconds > 0
       ? Math.round(b.distanceMeters / 10) / 100 : null,
     avgSpeedKmh: b.distanceSeconds >= b.durationSeconds * 0.8 && b.durationSeconds > 0
-      ? Math.round((b.distanceMeters / b.durationSeconds) * 360) / 100
+      ? Math.round((b.distanceMeters / b.distanceSeconds) * 360) / 100
       : b.speedSeconds >= b.durationSeconds * 0.8 && b.durationSeconds > 0
         ? Math.round((b.speedWeighted / b.speedSeconds) * 360) / 100 : null,
   }));

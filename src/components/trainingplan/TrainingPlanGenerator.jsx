@@ -29,7 +29,7 @@ export default function TrainingPlanGenerator({ athleteId, athlete, onAthleteUpd
       });
       if (res.data?.training_plan) {
         try { base44.analytics.track({ eventName: "plan_generated", properties: { race_goals: cleanGoals.length } }); } catch {}
-        onGenerated(res.data.training_plan);
+        onGenerated(res.data.training_plan, res.data.evidence_summary, res.data.periodization);
       } else {
         setError(res.error || "Plan generation failed. Please try again.");
       }

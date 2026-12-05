@@ -7,6 +7,7 @@ let bundled: string | null = null;
 async function invokeGarminOAuth(options: {
   oauth?: 'success' | 'rejected' | 'identity-unavailable';
   callbackQuery?: string;
+  scheduledSyncRole?: "admin" | "user";
 }) {
   if (!bundled) {
     const output = await build({
@@ -31,7 +32,7 @@ async function invokeGarminOAuth(options: {
     });
     bundled=output.outputFiles[0].text;
   }
-  const owner = {id:'owner-test-1'};
+  const owner = {id:'owner-test-1', role:options.scheduledSyncRole ?? 'user'};
   const athlete = {id:'athlete-test-1',created_by_id:owner.id,resting_hr:55,max_heart_rate:190,weight_kg:70};
   const connection = {id:'garmin-conn-1',athlete_id:athlete.id,access_token:'synthetic-access'};
   const connectionUpdate=vi.fn(async ()=>({}));
@@ -58,6 +59,12 @@ async function invokeGarminOAuth(options: {
     Date,btoa,console:{warn:vi.fn(),error:vi.fn(),log:vi.fn()},
     Deno:{serve:(fn:any)=>{handler=fn;},env:{get:()=>''}},
   });
+  if (options.scheduledSyncRole) {
+    const response = await handler(new Request('https://test.example/garminSync', {
+      method: 'POST', body: JSON.stringify({action:'sync_all'}),
+    }));
+    return {response, connectionUpdate, fetch};
+  }
   if (options.callbackQuery !== undefined) {
     const response = await handler(new Request('https://test.example/garminSync' + options.callbackQuery, {
       headers: {'X-Base44-App-Url':'https://untrusted.example'},
@@ -111,5 +118,12 @@ it("uses PKCE and verifies the account before updating the existing connection",
 it.each(["rejected", "identity-unavailable"] as const)("preserves the existing connection when Garmin is %s", async (oauth) => {
   const out = await invokeGarminOAuth({oauth});
   expect(out.response.status).toBe(502);
+  expect(out.connectionUpdate).not.toHaveBeenCalled();
+});
+
+it.each([["admin",409],["user",403]] as const)("keeps scheduled Garmin sync off for %s before any provider request", async (scheduledSyncRole,status) => {
+  const out=await invokeGarminOAuth({scheduledSyncRole});
+  expect(out.response.status).toBe(status);
+  expect(out.fetch).not.toHaveBeenCalled();
   expect(out.connectionUpdate).not.toHaveBeenCalled();
 });

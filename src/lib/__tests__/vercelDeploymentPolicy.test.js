@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 
 // Offline policy contract. Vercel owns the actual minimatch evaluation and
 // deployment decision; these tests intentionally do not call Vercel.
-const configPath = resolve(process.cwd(), "vercel.json");
+// Read the process off globalThis so the browser-env lint config does not flag the
+// Node global; the file already imports node:fs and node:path, so it only runs under vitest.
+const configPath = resolve(globalThis.process.cwd(), "vercel.json");
 const policy = JSON.parse(readFileSync(configPath, "utf8")).git.deploymentEnabled;
 
 function matchesOurPolicyGlob(pattern, branch) {

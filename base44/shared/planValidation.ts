@@ -127,9 +127,95 @@ export function validatePlanStructure(plan: any, expectedWeekDates: any[] | null
   };
 }
 
+export interface PeriodizationCheck {
+  valid: boolean;
+  errors: string[];
+  weekly: { week_number: number; kind: string; target: number; actual: number }[];
+}
+
+/**
+ * Validate an LLM-generated plan against the deterministic periodization skeleton.
+ * Structural validation proves the plan is well-formed; this proves it is the plan the
+ * athlete's physiology called for. Every week must land near its computed volume target,
+ * deload and taper weeks must actually be lighter, and no session may exceed the
+ * per-session ceiling for the athlete's tier.
+ */
+export function validatePlanAgainstPeriodization(plan: any, periodization: any): PeriodizationCheck {
+  const weeks = Array.isArray(periodization?.weeks) ? periodization.weeks : [];
+  const guard = periodization?.guardrails || {};
+  const tolerance = (typeof guard.weekly_tolerance_pct === 'number' ? guard.weekly_tolerance_pct : 20) / 100;
+  const maxSession = typeof guard.max_session_minutes === 'number' ? guard.max_session_minutes : MAX_DURATION_MIN;
+
+  const errors: string[] = [];
+  const weekly: PeriodizationCheck['weekly'] = [];
+  if (weeks.length === 0) return { valid: true, errors: [], weekly };
+
+  const planWeeks: any[] = Array.isArray(plan?.weekly_plans) ? plan.weekly_plans : [];
+  const byNumber = new Map<number, any>();
+  planWeeks.forEach((w, i) => byNumber.set(typeof w?.week_number === 'number' ? w.week_number : i + 1, w));
+
+  let previousTaperMinutes: number | null = null;
+
+  for (const week of weeks) {
+    const planWeek = byNumber.get(week.week_number);
+    if (!planWeek) {
+      errors.push(`Week ${week.week_number} is missing from the plan`);
+      continue;
+    }
+    const days: any[] = Array.isArray(planWeek.days) ? planWeek.days : [];
+    let actual = 0;
+    for (const day of days) {
+      if (!day) continue;
+      const minutes = typeof day.prescribed_duration_minutes === 'number' ? day.prescribed_duration_minutes : 0;
+      if (day.session_type !== 'rest' && minutes > maxSession) {
+        errors.push(`Week ${week.week_number} ${day.date}: ${minutes} min is above the ${maxSession} min session ceiling`);
+      }
+      if (day.session_type !== 'rest') actual += minutes;
+    }
+    weekly.push({ week_number: week.week_number, kind: week.kind, target: week.target_minutes, actual });
+
+    const target = typeof week.target_minutes === 'number' ? week.target_minutes : 0;
+    if (target > 0) {
+      if (week.kind === 'build') {
+        if (actual > target * (1 + tolerance)) {
+          errors.push(`Week ${week.week_number} (build): ${actual} min is above the ${target} min target, cut ${actual - target} min`);
+        } else if (actual < target * (1 - tolerance)) {
+          errors.push(`Week ${week.week_number} (build): ${actual} min is below the ${target} min target, add ${target - actual} min`);
+        }
+      } else if (actual > target * (1 + tolerance)) {
+        errors.push(`Week ${week.week_number} (${week.kind}): ${actual} min is above the ${target} min target for a lighter week, cut ${actual - target} min`);
+      }
+    }
+
+    if (week.kind === 'race') {
+      const raceDay = days.find((d) => d && week.race_date && d.date === week.race_date);
+      const hasRace = (raceDay && raceDay.session_type !== 'rest') || days.some((d) => d && d.session_type === 'race');
+      if (!hasRace) {
+        errors.push(`Week ${week.week_number}: the race on ${week.race_date} has no session scheduled on that day`);
+      }
+    }
+
+    if (week.kind === 'taper') {
+      if (previousTaperMinutes !== null && actual > previousTaperMinutes) {
+        errors.push(`Week ${week.week_number} (taper): volume rose to ${actual} min from ${previousTaperMinutes} min, a taper must fall each week`);
+      }
+      previousTaperMinutes = actual;
+    }
+  }
+
+  return { valid: errors.length === 0, errors, weekly };
+}
+
 export interface AdjustmentValidationResult {
   accepted: any[];
   rejected: { id?: string; reason: string }[];
+}
+
+export interface AdjustmentLimits {
+  /** Hard ceiling for one session, from the athlete's tier. */
+  maxSessionMinutes?: number;
+  /** Largest allowed increase over the prescribed duration, in percent. */
+  maxIncreasePct?: number;
 }
 
 /**
@@ -137,8 +223,15 @@ export interface AdjustmentValidationResult {
  * Only adjustments targeting a known upcoming session id, with in-bounds
  * values, are accepted. Rejected adjustments are surfaced for diagnostics.
  */
-export function validateAdjustments(adjustments: any[], upcomingSessions: any[]): AdjustmentValidationResult {
-  const validIds = new Set((upcomingSessions || []).map((s) => s.id));
+export function validateAdjustments(
+  adjustments: any[],
+  upcomingSessions: any[],
+  limits: AdjustmentLimits = {},
+): AdjustmentValidationResult {
+  const byId = new Map((upcomingSessions || []).map((s) => [s.id, s]));
+  const validIds = new Set(byId.keys());
+  const maxIncreasePct = typeof limits.maxIncreasePct === 'number' ? limits.maxIncreasePct : 40;
+  const maxSession = typeof limits.maxSessionMinutes === 'number' ? limits.maxSessionMinutes : MAX_DURATION_MIN;
   const accepted: any[] = [];
   const rejected: { id?: string; reason: string }[] = [];
 
@@ -156,9 +249,15 @@ export function validateAdjustments(adjustments: any[], upcomingSessions: any[])
       rejected.push({ id: adj.id, reason: `Unsupported zone: ${adj.new_intensity_zone}` });
       continue;
     }
+    // Clamp the model's number to the session ceiling and the allowed growth band.
+    // The LLM proposes a shape; the engine decides how far it may move.
+    const prescribed = Number(byId.get(adj.id)?.prescribed_duration_minutes) || 0;
+    const ceiling = prescribed > 0
+      ? Math.min(maxSession, Math.round(prescribed * (1 + maxIncreasePct / 100)))
+      : maxSession;
     accepted.push({
       id: adj.id,
-      prescribed_duration_minutes: Math.round(adj.new_duration_minutes),
+      prescribed_duration_minutes: Math.max(15, Math.min(Math.round(adj.new_duration_minutes), ceiling)),
       prescribed_intensity_zone: adj.new_intensity_zone || undefined,
       rationale_text: typeof adj.rationale === 'string' ? adj.rationale : '',
       status: 'modified',

@@ -1,9 +1,12 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
+import { useQueryClient } from "@tanstack/react-query";
+import { summarizeProviderSyncResult } from "@/lib/providerSyncResult";
 import { Button } from "@/components/ui/button";
 import { Loader2, Link2, CheckCircle2, RefreshCw, Unlink } from "lucide-react";
 
 export default function CorosIntegration({ athleteId }) {
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
@@ -64,7 +67,16 @@ export default function CorosIntegration({ athleteId }) {
       if (data.duplicates) parts.push(`${data.duplicates} existing workouts`);
       if (data.recordings_recovered) parts.push(`${data.recordings_recovered} recordings recovered`);
       if (data.summary_only) parts.push(`${data.summary_only} new summaries without usable recordings`);
-      if (data.errors) parts.push(`${data.errors} skipped`);
+      if (data.archive_verified) parts.push(`${data.archive_verified} full original recordings verified`);
+      if (data.archive_deferred) parts.push(`${data.archive_deferred} full originals queued for a later sync`);
+      if (data.archive_unavailable) parts.push(`${data.archive_unavailable} original recordings not verified`);
+      if (data.errors) parts.push(`${data.errors} sync or recording issues`);
+      const outcome = summarizeProviderSyncResult(data, "COROS", "sync_historical");
+      if (outcome.workouts || data.recordings_recovered || data.archive_verified) {
+        await queryClient.invalidateQueries({ queryKey: ["athlete-understanding-readonly-v5"] });
+        await queryClient.invalidateQueries({ queryKey: ["workouts"] });
+      }
+      if (outcome.issues.length) setError(`COROS sync incomplete. ${outcome.issues.join(" · ")}`);
       setInfo(parts.join(" · ") + ".");
       loadStatus();
     } catch (e) {
@@ -78,11 +90,15 @@ export default function CorosIntegration({ athleteId }) {
     try {
       const res = await base44.functions.invoke("corosSync", { action: "sync_recovery" });
       const data = res.data || res;
-      if (data.success) {
-        setInfo(`Ingested ${data.imported ?? 0} recovery day(s) from COROS${data.errors ? `, ${data.errors} skipped` : ""}.`);
-      } else {
-        setError(data.error || "Could not pull recovery data from COROS.");
+      const outcome = summarizeProviderSyncResult(data, "COROS", "sync_recovery");
+      if (outcome.recovery) {
+        await Promise.allSettled([
+          queryClient.invalidateQueries({ queryKey: ["athlete-understanding-readonly-v5"] }),
+          queryClient.invalidateQueries({ queryKey: ["daily-metrics"] }),
+        ]);
       }
+      if (outcome.issues.length) setError(`Recovery sync incomplete. ${outcome.issues.join(" · ")}`);
+      else setInfo(`Imported ${outcome.recovery} recovery day(s) from COROS.`);
       loadStatus();
     } catch (e) {
       setError(e?.response?.data?.error || "Recovery sync failed.");
@@ -169,7 +185,7 @@ export default function CorosIntegration({ athleteId }) {
         </div>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
-      {info && <p className="text-sm text-primary">{info}</p>}
+      {info && <p role="status" className="text-sm text-primary">{info}</p>}
       <div className="space-y-1">
         <p className="text-xs text-muted-foreground">
           <span className="font-medium text-foreground">Heads up:</span> COROS's authorization window is short

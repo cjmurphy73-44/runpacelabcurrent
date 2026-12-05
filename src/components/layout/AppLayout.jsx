@@ -8,6 +8,7 @@ import BetaFeedbackModal from "@/components/feedback/BetaFeedbackModal";
 import { Activity, Sparkles, Users } from "lucide-react";
 import { useCoachAccess } from "@/hooks/useCoachAccess";
 import MobileNav from "@/components/layout/MobileNav";
+import ThemeToggle from "@/components/layout/ThemeToggle";
 import MobileTabBar from "@/components/layout/MobileTabBar";
 import PageErrorBoundary from "@/components/common/PageErrorBoundary";
 import PageTransition from "@/components/layout/PageTransition";
@@ -55,7 +56,8 @@ export default function AppLayout() {
                 </nav>
               </div>
               <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-                <NetworkStatusBadge />
+                <div className="hidden min-[430px]:block"><NetworkStatusBadge /></div>
+                <ThemeToggle className="min-h-11 min-w-11" />
                 <div className="lg:hidden"><MobileNav /></div>
                 {!isPro && (
                   <Button asChild variant="default" size="sm" title="Upgrade plan" className="hidden gap-1.5 lg:inline-flex">
@@ -68,7 +70,7 @@ export default function AppLayout() {
             </div>
           </header>
       <BetaFeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
-      <main className="max-w-7xl mx-auto px-4 py-8 pb-24 md:pb-8">
+      <main className="max-w-7xl mx-auto px-4 pt-4 pb-24 sm:pt-6 md:pt-8 md:pb-8">
         <PageErrorBoundary>
           <Suspense
             fallback={

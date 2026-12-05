@@ -2,14 +2,15 @@ import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Trophy } from "lucide-react";
 import moment from "moment";
-import { STANDARD_DISTANCES, formatDuration } from "@/lib/personalBests";
+import {Link} from "react-router-dom";
+import { STANDARD_DISTANCES, SWIM_DISTANCES, formatDuration } from "@/lib/personalBests";
 
-export default function DistancePBGrid({ allTimePBs, seasonPBs }) {
-  const populated = STANDARD_DISTANCES.filter((d) => allTimePBs[d.key]);
+export default function DistancePBGrid({ allTimePBs, seasonPBs, sport }) {
+  const populated = (sport === "swimming" ? SWIM_DISTANCES : STANDARD_DISTANCES).filter((d) => allTimePBs[d.key]);
   if (populated.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        No race-distance efforts recorded yet, upload runs matching standard distances (5K, 10K, Half, etc.) to populate this ledger.
+        No qualifying distance bests in the loaded workout history. Record a session close to a standard distance or import a verified recording.
       </p>
     );
   }
@@ -30,16 +31,23 @@ export default function DistancePBGrid({ allTimePBs, seasonPBs }) {
               <div>
                 <p className="text-2xl font-heading font-bold">{formatDuration(allTime.timeMinutes)}</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  All-Time · {moment(allTime.session.date).format("MMM D, YYYY")}
+                  Best in loaded history · {moment(allTime.session.date).format("MMM D, YYYY")}
                 </p>
               </div>
+              <p className="text-xs text-muted-foreground">{allTime.fromSplit
+                ? allTime.verifiedOriginal ? "From a checksum-verified original file" : "From stored, contiguous distance samples"
+                :"Whole-session distance and duration"}</p>
+              {allTime.session?.id&&<Link to={`/workouts/${encodeURIComponent(allTime.session.id)}`}
+                className="inline-flex min-h-9 items-center text-xs font-semibold text-primary hover:underline">
+                Review source workout
+              </Link>}
               {season && (
                 <div className="pt-2 border-t border-border">
                   <p className="text-sm font-medium">
                     {formatDuration(season.timeMinutes)}
                     {isSeasonBest && <span className="ml-2 text-xs text-primary">(record)</span>}
                   </p>
-                  <p className="text-xs text-muted-foreground">This Year</p>
+                  <p className="text-xs text-muted-foreground">This year, among loaded workouts</p>
                 </div>
               )}
             </CardContent>

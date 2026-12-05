@@ -12,11 +12,12 @@ export function hasVerifiedStreams(session) {
 
   for (const point of stream) {
     const time = Number(point?.time);
-    if (!Number.isFinite(time) || time <= previous) return false;
+    if (!Number.isFinite(time) || time < 0 || time <= previous) return false;
     previous = time;
-    const hr = Number(point?.heart_rate);
-    const power = Number(point?.power);
-    if ((Number.isFinite(hr) && hr > 0) || (Number.isFinite(power) && power > 0)) {
+    const hr = point?.heart_rate;
+    const power = point?.power;
+    if ((typeof hr === "number" && Number.isFinite(hr) && hr >= 30 && hr <= 250) ||
+        (typeof power === "number" && Number.isFinite(power) && power >= 0 && power <= 2500)) {
       measured += 1;
     }
   }

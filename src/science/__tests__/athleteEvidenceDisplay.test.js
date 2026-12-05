@@ -50,6 +50,67 @@ describe("Athlete Home verified evidence presentation",()=>{
    const x=interpretAthleteEvidence(fixture({longitudinal_running:{interruption_context:"possible_interruption_context"}}));
    expect(x.context).toBe("restriction_mentioned");
  });
+ it("only presents comparable sport observations with evidence and privacy gates",()=>{
+   const observations={
+     swimming:{state:"descriptive_only",sport:"swimming",metric:"recorded_seconds_per_100m",
+       quality:"recorded_session_summaries_only",
+       older:{median_seconds_per_100m:120,distinct_days:4},
+       recent:{median_seconds_per_100m:110,distinct_days:4},
+       recorded_pace_change_percent:-8.33},
+     cycling:{state:"descriptive_only",sport:"cycling",metric:"average_power_watts",
+       older:{median_metric:205,distinct_days:3},recent:{median_metric:220,distinct_days:3},
+       relative_change_percent:7.32},
+   };
+   const audited=fixture({matched_efforts:observations});
+   expect(interpretAthleteEvidence(audited).sportComparisons.map(x=>x.sport))
+     .toEqual(["cycling","swimming"]);
+   const collision=fixture({matched_efforts:observations,workout_provenance:{
+     state:"source_metadata_audit_only",counts:{collisions:1}}});
+   expect(interpretAthleteEvidence(collision).sportComparisons).toEqual([]);
+   const invented=fixture({matched_efforts:{swimming:{...observations.swimming,
+     quality:"unknown",recorded_pace_change_percent:-99}}});
+   expect(interpretAthleteEvidence(invented).sportComparisons).toEqual([]);
+ });
+ it("keeps TRIMP and TSS separate and checks source breakdown totals",()=>{
+   const history={state:"available",recorded_sports:{running:{sessions:1,minutes:50}},
+     load_by_unit:{
+       trimp:{total:65,sessions:1,stream:1,estimated:0,unspecified:0},
+       tss:{total:125,sessions:2,stream:1,estimated:1,unspecified:0},
+       unknown:3,
+     }};
+   const result=interpretAthleteEvidence(fixture({history}));
+   expect(result.loadBreakdown).toMatchObject({
+     units:{trimp:{total:65,sessions:1},tss:{total:125,sessions:2}},
+     windowDays:28,unknownSessions:3,
+   });
+   const broken=structuredClone(history);
+   broken.load_by_unit.tss.sessions=3;
+   expect(interpretAthleteEvidence(fixture({history:broken})).loadBreakdown).toBeNull();
+ });
+ it("validates multi-sport weekly totals before displaying sport filters",()=>{
+   const weekly=Array.from({length:8},(_,weeks_ago)=>({
+     weeks_ago,
+     all:{sessions:3,recorded_minutes:120,observed_days:2},
+     running:{sessions:1,recorded_minutes:30,observed_days:1},
+     cycling:{sessions:1,recorded_minutes:60,observed_days:1},
+     swimming:{sessions:1,recorded_minutes:30,observed_days:1},
+     other:{sessions:0,recorded_minutes:0,observed_days:0},
+   }));
+   const timeline={state:"observational_only",schema_version:1,completeness:"saved_workouts_only",
+     groups:["all","running","cycling","swimming","other"],
+     weeks:weekly,exclusions:{invalid_sessions:0,colliding_recordings:0,
+       duplicate_row_ids:0,sessions_missing_source_identity:0}};
+   const interpreted=interpretAthleteEvidence(fixture({multisport_training_timeline:timeline}));
+   expect(interpreted.state).toBe("available");
+   expect(interpreted.multisportTimeline.weeks[0].cycling.minutes).toBe(60);
+   expect(interpreted.multisportTimeline.weeks[0].all.sessions).toBe(3);
+   const corrupted=structuredClone(timeline);
+   corrupted.weeks[0].all.recorded_minutes=1000;
+   expect(interpretAthleteEvidence(fixture({multisport_training_timeline:corrupted})).multisportTimeline).toBeNull();
+   const corruptedDays=structuredClone(timeline);
+   corruptedDays.weeks[0].swimming.observed_days=4;
+   expect(interpretAthleteEvidence(fixture({multisport_training_timeline:corruptedDays})).multisportTimeline).toBeNull();
+ });
  it("fails closed for unknown schema or privacy contract",()=>{
    expect(interpretAthleteEvidence(fixture({schema_version:4})).state).toBe("unavailable");
    expect(interpretAthleteEvidence(fixture({privacy:{journal_included:true,coach_access_to_journal:false}})).state).toBe("unavailable");

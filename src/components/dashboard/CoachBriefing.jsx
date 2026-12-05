@@ -32,6 +32,8 @@ export default function CoachBriefing({ athlete }) {
   };
   const errorStatus = error?.response?.status ?? error?.status;
   const result = briefing?.result;
+  const generatedAt = Date.parse(briefing?.generated_at ?? "");
+  const evidenceDay = briefing?.as_of;
 
   return (
     <Card>
@@ -55,7 +57,7 @@ export default function CoachBriefing({ athlete }) {
           <p className="text-sm text-muted-foreground">Training briefings are included with Pro.</p>
         ) : busy && !result ? (
           <p role="status" className="text-sm text-muted-foreground">Reviewing verified training data…</p>
-        ) : error ? (
+        ) : error && !result ? (
           <div className="space-y-2">
             <p role="alert" className="text-sm text-destructive">
               {errorStatus === 429 ? "You've reached the briefing limit." : "Verified coaching data is unavailable. No assessment has been inferred."}
@@ -66,6 +68,20 @@ export default function CoachBriefing({ athlete }) {
           </div>
         ) : result ? (
           <div className="space-y-3">
+            {error && <p role="status" className="text-xs text-muted-foreground">
+              Refresh failed. Showing your previous briefing.
+            </p>}
+            {busy && <p role="status" className="text-xs text-muted-foreground">
+              Refreshing. Showing your previous briefing until the new one is ready.
+            </p>}
+            {(Number.isFinite(generatedAt) || evidenceDay) && (
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {Number.isFinite(generatedAt) && <span>Generated <time dateTime={briefing.generated_at}>
+                  {new Date(generatedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+                </time></span>}
+                {evidenceDay && <span>Evidence through <time dateTime={evidenceDay}>{evidenceDay}</time></span>}
+              </div>
+            )}
             <p className="text-sm leading-relaxed" data-testid="briefing-assessment">{result.assessment}</p>
             <div className="rounded-lg border px-3 py-3 text-sm">
               <p className="text-xs uppercase font-semibold tracking-wide text-muted-foreground mb-1">What to check next</p>

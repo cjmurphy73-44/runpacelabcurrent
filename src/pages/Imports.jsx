@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { invalidateAthleteTrainingViews } from "@/lib/invalidateAthleteTrainingViews";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
+import { resolveHomeAthleteProfile } from "@/lib/resolveHomeAthleteProfile";
+import { trackWorkoutIngestion } from "@/lib/workoutIngestionAnalytics";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Loader2, Plus, ArrowRight, Watch, Upload, FlaskConical, Webhook, Settings, HeartPulse } from "lucide-react";
@@ -20,29 +24,40 @@ import CorosIntegration from "@/components/settings/CorosIntegration";
 import SectionHeading from "@/components/layout/SectionHeading";
 
 export default function Imports() {
+  const { user } = useAuth();
+  return <AthleteImports key={user?.id ?? "signed-out"} user={user} />;
+}
+
+function AthleteImports({ user }) {
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { hash } = useLocation();
-  const { user } = useAuth();
   const [athlete, setAthlete] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadFailed(false);
     (async () => {
-      setLoading(true);
-      setLoadFailed(false);
       try {
-        const res = await base44.functions.invoke("fetchAthleteProfile", {});
-        const profile = res.data?.athlete || null;
+        const { profile, canBeginOnboarding } = await resolveHomeAthleteProfile(base44.entities.AthleteProfile, user);
+        if (cancelled) return;
+        if (!profile && !canBeginOnboarding) throw new Error("Athlete profile unresolved");
         if (profile) await ensureProfileLinked(user, profile);
-        setAthlete(profile);
+        if (!cancelled) setAthlete(profile);
       } catch {
-        setAthlete(null);
-        setLoadFailed(true);
+        if (!cancelled) {
+          setAthlete(null);
+          setLoadFailed(true);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
     })();
+    return () => { cancelled = true; };
   }, [user]);
 
   useEffect(() => {
@@ -105,7 +120,8 @@ export default function Imports() {
         <details className="rounded-lg border border-border bg-card">
           <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-medium">Import a screenshot</summary>
           <OcrDropzone athleteId={athlete.id} onSaved={() => {
-            try { base44.analytics.track({ eventName: "workout_ingested" }); } catch {}
+            void invalidateAthleteTrainingViews(queryClient);
+            trackWorkoutIngestion("screenshot", 1);
           }} />
         </details>
       </section>
@@ -152,7 +168,10 @@ export default function Imports() {
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         athleteId={athlete.id}
-        onSaved={(workout) => navigate(`/workouts/${encodeURIComponent(workout.id)}`)}
+        onSaved={(workout) => {
+          void invalidateAthleteTrainingViews(queryClient);
+          navigate(`/workouts/${encodeURIComponent(workout.id)}`);
+        }}
       />
 
       <div className="pt-2">

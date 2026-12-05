@@ -233,10 +233,6 @@ export const memoryFunctionGateway: BackendFunctionGateway = {
 
 // --- Integrations ----------------------------------------------------------
 export const memoryIntegrationsService: IntegrationsService = {
-  async invokeLLM(payload: Record<string, any>) {
-    if (payload?.response_json_schema) return { result: 'memory-llm-structured-response' };
-    return 'memory-llm-response';
-  },
   async uploadPublicFile(_file: any, _options?: Record<string, any>) { return { file_url: 'memory://public/file.bin' }; },
   async uploadPrivateFile(_file: any, _options?: Record<string, any>) { return { file_uri: 'memory://private/file.bin' }; },
   async generateImage(_payload: Record<string, any>) { return { url: 'memory://image.png' }; },

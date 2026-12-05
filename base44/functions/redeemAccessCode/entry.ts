@@ -9,6 +9,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.44';
 import { reportError } from '../../shared/errorReport.ts';
 import { claimRateLimit } from '../../shared/rateLimit.ts';
+import { claimAccessCodeOnce } from '../../shared/accessCodeClaim.ts';
 
 const VALID_PLANS = ['pro', 'unlimited', 'coach_pro'];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous chars
@@ -36,9 +37,10 @@ export default async function (req) {
       const max_uses = Math.max(1, Math.min(1000, Number(body.max_uses) || 1));
       const expires_at = body.expires_at;
       if (!expires_at || isNaN(Date.parse(expires_at))) return Response.json({ error: 'Invalid expiry' }, { status: 400 });
-      const code = (body.code || randomCode()).trim().toUpperCase();
-      // Enforce a minimum length so admin-supplied codes can't be short/guessable.
-      if (code.length < 20) return Response.json({ error: 'Code must be at least 20 characters' }, { status: 400 });
+      const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : randomCode();
+      if (!/^TPL-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(code)) {
+        return Response.json({ error: 'Invalid code format' }, { status: 400 });
+      }
       const existing = await base44.asServiceRole.entities.AccessCode.filter({ code });
       if (existing.length > 0) return Response.json({ error: 'Code already exists' }, { status: 409 });
       const rec = await base44.asServiceRole.entities.AccessCode.create({
@@ -64,28 +66,24 @@ export default async function (req) {
       if (!claimRateLimit(`redeem:${user.id}`, 10, 3600 * 1000)) {
         return Response.json({ error: 'Too many attempts. Please try again later.' }, { status: 429 });
       }
-      const code = (body.code || '').trim().toUpperCase();
-      if (!code) return Response.json({ error: 'Enter a code' }, { status: 400 });
+      const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+      if (!/^TPL-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(code)) {
+        return Response.json({ error: 'Invalid access code format' }, { status: 400 });
+      }
       const found = await base44.asServiceRole.entities.AccessCode.filter({ code });
       const entry = found[0];
       if (!entry) return Response.json({ error: 'Invalid code' }, { status: 404 });
       if (entry.expires_at && Date.parse(entry.expires_at) < Date.now()) return Response.json({ error: 'This code has expired' }, { status: 410 });
       if (entry.used_count >= entry.max_uses) return Response.json({ error: 'This code has reached its use limit' }, { status: 410 });
-
-      // Optimistic-lock the claim: increment only if used_count is still what we
-      // read, so two concurrent redeems can't both pass the limit check and
-      // over-grant a code past its max_uses.
-      const before = entry.used_count;
-      await base44.asServiceRole.entities.AccessCode.updateMany({ id: entry.id, used_count: before }, { $inc: { used_count: 1 } });
-      const after = await base44.asServiceRole.entities.AccessCode.filter({ code });
-      const usedNow = after[0]?.used_count;
-      if (usedNow === before) {
-        return Response.json({ error: 'Code is being redeemed, please retry.' }, { status: 409 });
+      // Do not let beta codes overwrite an existing Stripe paid subscription.
+      const existing = await base44.asServiceRole.entities.Subscription.filter({ user_id: user.id }, '-created_date', 5);
+      if (!Array.isArray(existing)) return Response.json({ error: 'Subscription state unavailable' }, { status: 503 });
+      if (existing.some(sub => sub.stripe_subscription_id || sub.stripe_customer_id)) {
+        return Response.json({ error: 'Existing billing must be managed through your billing portal' }, { status: 409 });
       }
-      if (usedNow > entry.max_uses) {
-        await base44.asServiceRole.entities.AccessCode.update(entry.id, { used_count: usedNow - 1 });
-        return Response.json({ error: 'This code has reached its use limit' }, { status: 410 });
-      }
+      const claim = await claimAccessCodeOnce(base44.asServiceRole.entities.AccessCode, code, entry);
+      if (claim === 'exhausted') return Response.json({ error: 'This code has reached its use limit' }, { status: 410 });
+      if (claim !== 'claimed') return Response.json({ error: 'Code claim could not be verified; no access granted' }, { status: 503 });
 
       const payload = {
         user_id: user.id,
@@ -93,7 +91,6 @@ export default async function (req) {
         status: 'active',
         current_period_end: entry.expires_at,
       };
-      const existing = await base44.asServiceRole.entities.Subscription.filter({ user_id: user.id }, '-created_date', 5);
       if (existing[0]) await base44.asServiceRole.entities.Subscription.update(existing[0].id, payload);
       else await base44.asServiceRole.entities.Subscription.create(payload);
 
@@ -103,6 +100,6 @@ export default async function (req) {
     return Response.json({ error: `Unknown action: ${action || '(none)'}` }, { status: 400 });
   } catch (error) {
     try { if (base44) await reportError(base44, { source: 'redeemAccessCode', message: error.message, stack: error.stack, severity: 'Medium' }); } catch (e) { console.warn('reportError failed:', e); }
-    return Response.json({ error: error.message }, { status: 500 });
+    return Response.json({ error: 'Access code service temporarily unavailable' }, { status: 503 });
   }
 }

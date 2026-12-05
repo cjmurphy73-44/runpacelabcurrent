@@ -1,6 +1,9 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import {workoutLoadPresentation} from "@/lib/workoutLoadPresentation";
+import {validHistoryDay} from "@/lib/workoutHistoryUtility";
 import { base44 } from "@/api/base44Client";
 import { saveManualWorkout } from "@/services/manualWorkout";
+import { SPORT_OPTIONS } from "@/lib/sportCatalog";
 import {
   Dialog,
   DialogContent,
@@ -27,15 +30,7 @@ import { UploadCloud, Check, Download } from "lucide-react";
 //  Step 2, metrics (duration, distance, RPE) + optional file dropzone
 //  Step 3, summary preview + confirm → save → success state w/ download
 
-const SPORTS = [
-  { value: "running", label: "Run" },
-  { value: "walking", label: "Walking" },
-  { value: "cycling", label: "Bike" },
-  { value: "swimming", label: "Swim" },
-  { value: "triathlon", label: "Multisport" },
-  { value: "strength", label: "Strength" },
-  { value: "other", label: "Other" },
-];
+const SPORTS = SPORT_OPTIONS;
 
 function todayLocalISO() {
   const d = new Date();
@@ -47,7 +42,7 @@ function todayLocalISO() {
 export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) {
   const { toast } = useToast();
   const [step, setStep] = useState(1);
-  const [title, setTitle] = useState("");
+  const submitting=useRef(false);
   const [date, setDate] = useState(todayLocalISO());
   const [sport, setSport] = useState("running");
   const [duration, setDuration] = useState(30);
@@ -59,7 +54,6 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
 
   const reset = () => {
     setStep(1);
-    setTitle("");
     setDate(todayLocalISO());
     setSport("running");
     setDuration(30);
@@ -71,33 +65,39 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
 
   const dur = Math.max(0, Number(duration) || 0);
   const dist = Number(distance) || 0;
-  const estimatedTss = Math.round(dur * Number(rpe) * 0.6);
 
-  const step1Valid = !!date && !!sport;
-  const step2Valid = file ? true : dur > 0;
+  const step1Valid = validHistoryDay(date)&&date<=todayLocalISO()&&SPORTS.some(s=>s.value===sport);
+  const step2Valid = file ? true : Number.isFinite(Number(duration))&&dur>=1/60&&dur<=1440&&
+    (distance===""||(Number.isFinite(Number(distance))&&Number(distance)>=0))&&
+    Number.isInteger(Number(rpe))&&Number(rpe)>=1&&Number(rpe)<=10;
 
   const close = () => {
     if (!saving) {
-      reset();
+      if(saved)reset();
       onClose?.();
     }
   };
 
   const handleConfirm = async () => {
+    if(submitting.current||!step1Valid||!step2Valid||!athleteId)return;
+    submitting.current=true;
     setSaving(true);
     try {
       let result;
       let refreshFailed = false;
+      let recordingArchiveState = null;
       if (file) {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file });
+        // Recordings are personal athlete data: stored privately, never as a public link.
+        const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file });
         const res = await base44.functions.invoke("ingestWorkoutFile", {
           athlete_id: athleteId,
-          file_url,
+          file_uri,
           file_name: file.name,
           sport,
           date,
         });
         result = res.data;
+        recordingArchiveState = result?.original_recording_archive || null;
         refreshFailed = result?.training_load_refreshed === false;
         if (!result?.success) throw new Error(result?.error || "Import was not confirmed.");
         result = result.workout_session ?? (result.workout_session_id
@@ -111,23 +111,33 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
         result = savedWorkout.workout_session;
         refreshFailed = !savedWorkout.training_load_refreshed;
       }
+      if(!result?.id||result.athlete_id!==athleteId)throw new Error("Save not verified");
+      const load=workoutLoadPresentation(result);
       setSaved({
         date,
         sport,
         duration: result?.duration_minutes,
         distance: file ? result?.distance_km : dist,
-        tss: result?.session_tss,
+        load: load.amount,
+        loadLabel: load.label,
         file: file?.name,
       });
-      toast({ title: "Workout saved", description: refreshFailed ? "Training load could not be refreshed yet." : undefined });
+      const archiveMessage = recordingArchiveState === "verified"
+        ? "Full original recording archived and verified."
+        : recordingArchiveState === "unavailable"
+          ? "Workout saved, but its full original could not be archived. Review the recording in Workout Detail."
+          : null;
+      toast({ title: "Workout saved", description: [archiveMessage,
+        refreshFailed ? "Training load could not be refreshed yet." : null].filter(Boolean).join(" ") || undefined });
       onSaved?.();
-    } catch (err) {
+    } catch {
       toast({
         title: "Could not save workout",
-        description: err?.message || "Unexpected error",
+        description: "The save could not be confirmed. Check workout history before retrying. Your draft is retained in this screen.",
         variant: "destructive",
       });
     } finally {
+      submitting.current=false;
       setSaving(false);
     }
   };
@@ -136,12 +146,11 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
     const lines = [
       "TrainPaceLab, Workout Summary",
       "================================",
-      `Title:    ${title || "(untitled)"}`,
       `Date:     ${saved.date}`,
       `Sport:    ${saved.sport}`,
       saved.duration != null ? `Duration: ${saved.duration} min` : null,
       saved.distance ? `Distance: ${saved.distance} km` : null,
-      saved.tss != null ? `Est. TSS: ${saved.tss}` : null,
+      `Load:     ${saved.load} (${saved.loadLabel})`,
       saved.file ? `File:     ${saved.file}` : "File:     (manual entry)",
       "",
       `Logged at ${new Date().toLocaleString()}`,
@@ -184,7 +193,7 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
           <DialogDescription>
             {saved
               ? "Your session has been saved."
-              : "A 3-step wizard, details, metrics, then confirm."}
+              : "Enter your session, check the details, then save. Closing preserves the draft on this page; leaving the page does not."}
           </DialogDescription>
         </DialogHeader>
 
@@ -207,8 +216,8 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
                 <div className="tabular-nums">{saved.duration == null ? "—" : `${saved.duration} min`}</div>
               </div>
               <div>
-                <div className="text-xs text-muted-foreground">Est. TSS</div>
-                <div className="tabular-nums">{saved.tss ?? "—"}</div>
+                <div className="text-xs text-muted-foreground">{saved.loadLabel}</div>
+                <div className="tabular-nums">{saved.load}</div>
               </div>
             </div>
             <DialogFooter>
@@ -224,15 +233,6 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
             <Steps />
             {step === 1 && (
               <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <Label htmlFor="w-title">Title</Label>
-                  <Input
-                    id="w-title"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Tempo run (optional)"
-                  />
-                </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="w-date">Date</Label>
@@ -246,9 +246,9 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Sport</Label>
+                    <Label htmlFor="w-sport">Sport</Label>
                     <Select value={sport} onValueChange={setSport}>
-                      <SelectTrigger>
+                      <SelectTrigger id="w-sport">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -329,18 +329,18 @@ export default function WorkoutLogWizard({ open, onClose, athleteId, onSaved }) 
             {step === 3 && (
               <div className="space-y-3">
                 <div className="rounded-md border border-border divide-y divide-border">
-                  <Row k="Title" v={title || "—"} />
                   <Row k="Date" v={date} mono />
                   <Row k="Sport" v={SPORTS.find((s) => s.value === sport)?.label} />
                   <Row k="Duration" v={file ? "from file" : `${dur} min`} mono={!file} />
-                  <Row k="Distance" v={dist ? `${dist} km` : "—"} mono />
-                  <Row k="RPE" v={`${rpe}`} mono />
+                  <Row k="Distance" v={file?"from file":distance!==""?`${dist} km`:"Not supplied"} mono />
+                  <Row k="RPE" v={file?"Not entered":`${rpe}`} mono />
                   <Row k="File" v={file?.name ?? "manual entry"} />
-                  <Row k="Est. TSS" v={file ? "from file" : estimatedTss} mono={!file} />
+                  <Row k="Training load" v="Calculated after save" />
                 </div>
               </div>
             )}
             <DialogFooter>
+              <Button type="button" variant="ghost" disabled={saving} onClick={reset}>Discard draft</Button>
               {step > 1 && (
                 <Button variant="ghost" onClick={() => setStep((s) => s - 1)} disabled={saving}>
                   Back

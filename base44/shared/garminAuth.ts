@@ -64,7 +64,9 @@ export async function refreshGarminToken(conn: any, base44: any, force = false):
   });
   const text = await r.text();
   if (!r.ok) {
-    console.error('Garmin token refresh failed:', r.status, text.slice(0, 300));
+    // OAuth provider bodies can contain account identifiers or credentials.
+    // Log only status, never the raw response body.
+    console.error('Garmin token refresh failed:', r.status);
     if (r.status === 400 || r.status === 401 || /invalid_grant/i.test(text)) {
       await base44.asServiceRole.entities.GarminConnection.update(conn.id, {
         status: 'expired',
