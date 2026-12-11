@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { useAuth } from "@/lib/AuthContext";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useToast } from "@/components/ui/use-toast";
 import { Button } from "@/components/ui/button";
@@ -15,7 +14,6 @@ import { PLAN_DETAILS, PLAN_TIERS } from "@/lib/subscriptionFeatures";
 import { billingReturnNotice, freePlanAction } from "@/lib/billingReturnNotice";
 
 export default function Subscribe() {
-  const { user } = useAuth();
   const { plan: currentPlan, isPro, refresh } = useSubscription();
   const { toast } = useToast();
   const [busy, setBusy] = useState(null);
