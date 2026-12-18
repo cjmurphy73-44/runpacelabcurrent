@@ -36,3 +36,7 @@ npx skills add base44/skills
 - Prefer the existing Base44 CLI workflow over adding new npm scripts for Base44-specific tasks.
 - Reuse the existing SDK client and Vite plugin patterns before adding new Base44 integration paths.
 - Run the relevant checks from `package.json` before finishing code changes.
+
+## Confidential scientific research
+
+Maintain the private backend research register referenced by the master roadmap. Never import private-science into browser code or publish its contents through endpoints, logs, prompts or static assets. Repository access is not an independent privacy boundary.

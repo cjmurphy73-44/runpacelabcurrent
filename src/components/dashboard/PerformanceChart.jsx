@@ -49,15 +49,18 @@ export default function PerformanceChart() {
 
   const data = useMemo(() => {
     if (!dailyMetrics || dailyMetrics.length === 0) return [];
-    return dailyMetrics.slice(-timeframeDays);
+    return dailyMetrics.slice(-timeframeDays).map((d) => {
+      const tsb = Number(d.calculated_tsb) || 0;
+      // Split form around zero so the fill only ever shades the side of zero it
+      // belongs to. A single gradient across the whole plot height painted a block
+      // that read as a rendering fault rather than as form.
+      return { ...d, tsbFresh: Math.max(0, tsb), tsbFatigued: Math.min(0, tsb) };
+    });
   }, [dailyMetrics, timeframeDays]);
 
-  const { maxTsb, minTsb, zeroOffset } = useMemo(() => {
+  const { maxTsb, minTsb } = useMemo(() => {
     const values = data.map((d) => d.calculated_tsb || 0);
-    const max = Math.max(5, ...values);
-    const min = Math.min(-5, ...values);
-    const offset = max / (max - min || 1);
-    return { maxTsb: max, minTsb: min, zeroOffset: Math.min(Math.max(offset, 0), 1) };
+    return { maxTsb: Math.max(5, ...values), minTsb: Math.min(-5, ...values) };
   }, [data]);
 
   if (loading) {
@@ -97,14 +100,6 @@ export default function PerformanceChart() {
 
       <ResponsiveContainer width="100%" height={280}>
         <ComposedChart data={data} margin={{ top: 5, right: 8, left: -12, bottom: 0 }}>
-          <defs>
-            <linearGradient id="tsbGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset={0} stopColor="hsl(var(--primary))" stopOpacity={0.5} />
-              <stop offset={zeroOffset} stopColor="hsl(var(--primary))" stopOpacity={0.15} />
-              <stop offset={zeroOffset} stopColor="hsl(var(--warning))" stopOpacity={0.15} />
-              <stop offset={1} stopColor="hsl(var(--warning))" stopOpacity={0.5} />
-            </linearGradient>
-          </defs>
           <XAxis
             dataKey="date"
             tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
@@ -131,10 +126,24 @@ export default function PerformanceChart() {
           <Area
             yAxisId="tsb"
             type="monotone"
-            dataKey="calculated_tsb"
-            name="TSB (Form)"
+            dataKey="tsbFresh"
+            name="TSB (fresh)"
             stroke="none"
-            fill="url(#tsbGradient)"
+            fill="hsl(var(--primary))"
+            fillOpacity={0.16}
+            baseValue={0}
+            isAnimationActive={false}
+          />
+          <Area
+            yAxisId="tsb"
+            type="monotone"
+            dataKey="tsbFatigued"
+            name="TSB (fatigued)"
+            stroke="none"
+            fill="hsl(var(--warning))"
+            fillOpacity={0.16}
+            baseValue={0}
+            isAnimationActive={false}
           />
           <Line
             yAxisId="load"

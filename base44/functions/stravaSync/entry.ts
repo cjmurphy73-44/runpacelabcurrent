@@ -4,6 +4,7 @@ import { env, hmacBase64Url } from '../../shared/oauth.ts';
 import { getSyncLookbackDays } from '../../shared/syncLookback.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
 import { fetchStravaStream, stravaStreamTelemetry } from '../../shared/stravaStreams.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 
 const STRAVA_API = 'https://www.strava.com';
 const SCOPE = 'read,activity:read_all';
@@ -160,6 +161,7 @@ async function handleSyncHistorical(base44) {
           session_tss: 0,
           load_source: 'stream',
           load_coverage_pct: telemetry.load.load_coverage_pct,
+          ...(summarizeSensorCoverage(stream, Math.round(durationMinutes * 60)) ? { power_coverage_pct: summarizeSensorCoverage(stream, Math.round(durationMinutes * 60)).power_pct } : {}),
           zone_seconds: telemetry.zones.zone_seconds,
           zone_method: telemetry.zones.zone_method,
           zone_bounds_bpm: telemetry.zones.zone_bounds_bpm,

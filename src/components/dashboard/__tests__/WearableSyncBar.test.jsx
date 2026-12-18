@@ -102,7 +102,7 @@ describe('Wearable SyncBar reliability',()=>{
     fireEvent.click(await screen.findByRole('button',{name:/sync now/i}));
     await waitFor(()=>expect(state.onSynced).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("status",{name:"Device sync needs attention"})).toBeTruthy();
-    expect(screen.getByText(/2 workout\(s\)/)).toBeTruthy();
+    expect(screen.getByText(/2 workouts reported imported/)).toBeTruthy();
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 });

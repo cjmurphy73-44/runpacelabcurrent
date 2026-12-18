@@ -113,6 +113,37 @@ function utcDay(value) {
   return finite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value ? timestamp : NaN;
 }
 
+function parseRecoveryPatterns(payload) {
+  const report = payload.recovery_patterns;
+  if (report?.state !== "observational_only" || report.recent_window_days !== 7 ||
+      report.baseline_window_days !== 28) return null;
+  const directions = {
+    above_prior_baseline: "Above your earlier median",
+    below_prior_baseline: "Below your earlier median",
+    within_usual_variation: "Within your usual recorded variation",
+  };
+  return RECOVERY_FIELDS.map(({key,label,unit,min,max}) => {
+    const row = report.channels?.[key];
+    const unavailable = {label,unit,state:"unavailable"};
+    if (!row || !Number.isInteger(row.recent_days) || row.recent_days < 0 || row.recent_days > 7 ||
+        !Number.isInteger(row.baseline_days) || row.baseline_days < 0 || row.baseline_days > 28 ||
+        !Number.isInteger(row.conflicting_days) || row.conflicting_days < 0 ||
+        row.recent_days + row.baseline_days + row.conflicting_days > 35) return unavailable;
+    const counts = {recentDays:row.recent_days,baselineDays:row.baseline_days,conflicts:row.conflicting_days};
+    if (row.state === "insufficient_observations" && (row.recent_days < 4 || row.baseline_days < 14))
+      return {label,unit,state:"building",...counts};
+    const valid = n => finite(n) && n > 0 && n >= min && n <= max;
+    if (row.state !== "descriptive_only" || row.recent_days < 4 || row.baseline_days < 14 ||
+        !valid(row.recent_median) || !valid(row.baseline_median) ||
+        !finite(row.difference) || Math.abs(row.difference-(row.recent_median-row.baseline_median)) > 0.021 ||
+        !Object.hasOwn(directions,row.direction) ||
+        (row.direction === "above_prior_baseline" && row.recent_median <= row.baseline_median) ||
+        (row.direction === "below_prior_baseline" && row.recent_median >= row.baseline_median)) return unavailable;
+    return {label,unit,state:"compared",...counts,recent:row.recent_median,
+      baseline:row.baseline_median,description:directions[row.direction]};
+  });
+}
+
 export function interpretRecoveryEvidence(payload) {
   const history = payload?.history;
   const today = utcDay(payload?.reference_date);
@@ -144,7 +175,7 @@ export function interpretRecoveryEvidence(payload) {
     }
     return unavailable;
   });
-  return { state: "available", metrics };
+  return { state: "available", metrics, patterns: parseRecoveryPatterns(payload), asOf: payload.reference_date };
 }
 
 export function interpretAthleteEvidence(payload) {

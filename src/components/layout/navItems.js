@@ -1,7 +1,7 @@
 import {
   Activity, LineChart, CalendarRange, CalendarDays, MessageCircle,
   Gauge, CloudSun, LayoutGrid, Target, Trophy, KanbanSquare,
-  FlaskConical, HeartPulse, History, LayoutDashboard,
+  FlaskConical, HeartPulse, History, LayoutDashboard, TrendingUp,
 } from "lucide-react";
 
 // Shared navigation model used by the desktop header, the mobile slide-out menu
@@ -27,6 +27,7 @@ export const CALCULATORS = [
 ];
 
 export const INSIGHTS = [
+  { to: "/response", label: "Training Response", icon: TrendingUp },
   { to: "/analytics", label: "Analytics", icon: LineChart },
   { to: "/predict", label: "Race Predictor", icon: Target },
   { to: "/pbs", label: "Race Ledger", icon: Trophy },

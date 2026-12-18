@@ -68,6 +68,12 @@ export default function CoachBriefing({ athlete }) {
           </div>
         ) : result ? (
           <div className="space-y-3">
+            {briefing?.weekly_source === "stored_synthesis" && (
+              <p className="text-[11px] text-muted-foreground">
+                Reads this week's summary
+                {briefing?.adaptation_state ? ` and your ${briefing.adaptation_state} training direction` : ""}.
+              </p>
+            )}
             {error && <p role="status" className="text-xs text-muted-foreground">
               Refresh failed. Showing your previous briefing.
             </p>}

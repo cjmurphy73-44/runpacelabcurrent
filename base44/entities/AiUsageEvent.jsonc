@@ -23,7 +23,8 @@
         "ai_deep_dive",
         "coach_briefing",
         "generate_training_plan",
-        "post_workout_evaluation"
+        "post_workout_evaluation",
+        "weekly_synthesis"
       ],
       "description": "Which AI capability consumed the slot"
     },

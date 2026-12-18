@@ -1,0 +1,213 @@
+{
+  "name": "IndividualResponse",
+  "type": "object",
+  "description": "One personal training-response assessment per athlete per assessment day. Written by the individualResponse backend function from recorded sessions that pass the comparability gate (reliable heart rate, recorded distance or power, stable effort, recorded environment) and carry a modelled fitness value on the same day. Deterministic only: comparability, the per-domain models, the model comparison, the forecast, the aerobic development trend, the trajectory and the combined reading all come from base44/shared/. Nested structures are stored as JSON strings so entity normalisation can never silently drop a coefficient or an interval.",
+  "properties": {
+    "athlete_id": {
+      "type": "string",
+      "description": "References AthleteProfile.id"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date",
+      "description": "Athlete-local date the assessment was computed for"
+    },
+    "window_start": {
+      "type": "string",
+      "format": "date",
+      "description": "First day of the 182-day response window"
+    },
+    "window_end": {
+      "type": "string",
+      "format": "date",
+      "description": "Last day of the window (the assessment date)"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "authoritative",
+        "provisional",
+        "insufficient"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "gray"
+      ],
+      "default": "insufficient",
+      "description": "authoritative only when the personal model beats a simple out-of-sample baseline and its slope interval excludes zero; provisional when a fit exists but has not earned authority; insufficient when no fit is possible"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "moderate",
+        "low"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "gray"
+      ],
+      "default": "low",
+      "description": "Strength of the evidence behind the personal model"
+    },
+    "primary_sport": {
+      "type": "string",
+      "description": "Sport whose model is shown first (running, cycling or swimming)"
+    },
+    "headline": {
+      "type": "string",
+      "description": "One-sentence verdict on whether a personal response is established"
+    },
+    "summary": {
+      "type": "string",
+      "description": "Two or three sentences connecting the model, its validation and its authority"
+    },
+    "models_json": {
+      "type": "string",
+      "description": "Serialized per-sport models: coefficients, confidence intervals, residual error, leave-one-out validation, the candidate model comparison and the gate reasons"
+    },
+    "domains_json": {
+      "type": "string",
+      "description": "Serialized per-sport, per-intensity-domain models. Steady aerobic work, threshold work and interval work are fitted separately and never pooled, so each domain shows its own sample and gate."
+    },
+    "comparability_json": {
+      "type": "string",
+      "description": "Serialized comparability audit: how many sessions were assessed, how many were comparable, the reason each excluded session was left out, the intensity domain split and the device provenance counts"
+    },
+    "development_json": {
+      "type": "string",
+      "description": "Serialized aerobic development: efficiency trend across comparable steady sessions, decoupling, and the recorded intensity distribution per sport"
+    },
+    "trajectory_json": {
+      "type": "string",
+      "description": "Serialized performance trajectory and race-readiness composite, each with its interval and its named components"
+    },
+    "intelligence_json": {
+      "type": "string",
+      "description": "Serialized combined reading: whether the athlete is adapting, maintaining, accumulating fatigue or uncertain, what changed and why, referencing the stored weekly syntheses rather than regenerating them"
+    },
+    "intelligence_state": {
+      "type": "string",
+      "enum": [
+        "adapting",
+        "maintaining",
+        "accumulating_fatigue",
+        "uncertain"
+      ],
+      "enumColors": [
+        "green",
+        "blue",
+        "red",
+        "gray"
+      ],
+      "description": "The combined state shown with the assessment, duplicated as an enum so the dashboard can filter without parsing JSON"
+    },
+    "forecast_json": {
+      "type": "string",
+      "description": "Serialized forecast scenarios, each with its assumed fitness and form and an 80% prediction interval"
+    },
+    "anomalies_json": {
+      "type": "string",
+      "description": "Serialized standardised residuals that differ from the athlete's established pattern"
+    },
+    "simulation_json": {
+      "type": "string",
+      "description": "Serialized plan simulation comparing the plan as written against the proposed changes"
+    },
+    "current_form": {
+      "type": "object",
+      "description": "Modelled fitness, fatigue and form at the assessment date",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "ctl": {
+          "type": "number"
+        },
+        "atl": {
+          "type": "number"
+        },
+        "tsb": {
+          "type": "number"
+        }
+      }
+    },
+    "evidence_gaps": {
+      "type": "array",
+      "description": "Data the window did not contain, stated plainly rather than filled in",
+      "items": {
+        "type": "string"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "description": "What the model does not control for",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "deterministic",
+        "llm_screened"
+      ],
+      "enumColors": [
+        "blue",
+        "purple"
+      ],
+      "default": "deterministic",
+      "description": "Deterministic in every case today; the field exists so a future screened narrative cannot be confused with computed values"
+    },
+    "evidence_json": {
+      "type": "string",
+      "description": "Snapshot of the computed response block, retained for audit",
+      "maxLength": 40000
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Optional freeform description (up to 1000 characters) that makes this record text-searchable for AI-assisted discovery."
+    }
+  },
+  "required": [
+    "athlete_id",
+    "as_of"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "$or": [
+        {
+          "data.athlete_id": "{{user.data.verified_athlete_profile_id}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

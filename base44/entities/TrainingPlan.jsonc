@@ -23,13 +23,82 @@
       ],
       "default": "draft"
     },
+    "plan_mode": {
+      "type": "string",
+      "enum": [
+        "race_anchored",
+        "general",
+        "return_to_training"
+      ],
+      "enumColors": [
+        "blue",
+        "purple",
+        "yellow"
+      ],
+      "default": "race_anchored",
+      "description": "How the block was shaped: race_anchored (built to a race calendar), general (regular training with no race anchor), or return_to_training (graded return after injury, easy effort capped and volume held below the pre-injury baseline)."
+    },
+    "rolling": {
+      "type": "boolean",
+      "default": false,
+      "description": "Open-ended plan. The block has a fixed length but no final end date: the athlete adds the next block when this one runs out, so the plan continues indefinitely."
+    },
+    "block_weeks": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Length of one block in weeks. A rolling plan repeats this block length each time it is extended."
+    },
+    "block_index": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "Which block of a rolling plan this is. 1 for the first block, incremented each time the plan is extended."
+    },
+    "return_context": {
+      "type": "object",
+      "description": "The injury context a return-to-training block was built from, kept with the plan so the athlete can see what it assumed.",
+      "properties": {
+        "area": {
+          "type": "string"
+        },
+        "last_symptom_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "cleared_to_run": {
+          "type": "boolean"
+        }
+      }
+    },
+    "return_progression": {
+      "type": "array",
+      "description": "The graded walk/run ladder for a return-to-training block, one entry per week.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "week_number": {
+            "type": "integer"
+          },
+          "stage": {
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
     "start_date": {
       "type": "string",
       "format": "date"
     },
     "end_date": {
       "type": "string",
-      "format": "date"
+      "format": "date",
+      "description": "Last day of the currently generated block. For a rolling plan this moves forward each time the plan is extended."
     },
     "plan_title": {
       "type": "string",
@@ -50,7 +119,7 @@
     },
     "race_goals": {
       "type": "array",
-      "description": "Anchor races the plan is built around",
+      "description": "Anchor races the plan is built around. Empty for a general or return-to-training block.",
       "items": {
         "type": "object",
         "properties": {
@@ -72,7 +141,7 @@
     },
     "goal_architecture": {
       "type": "array",
-      "description": "Metric-by-metric progression targets across race anchors",
+      "description": "Metric-by-metric progression targets across race anchors, or the progression targets of a block with no race",
       "items": {
         "type": "object",
         "properties": {
@@ -213,6 +282,7 @@
                     "cycling",
                     "swimming",
                     "strength",
+                    "walking",
                     "triathlon",
                     "other"
                   ]
@@ -283,7 +353,7 @@
     },
     "phase2_note": {
       "type": "string",
-      "description": "Narrative preview for goals beyond the currently generated weeks, to be recalibrated after the next race result"
+      "description": "Narrative preview for goals beyond the currently generated weeks, or for a rolling plan, what the next block will do"
     },
     "description": {
       "type": "string",

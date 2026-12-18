@@ -175,3 +175,10 @@ Home, Analytics and Recovery now use the same athlete-understanding request and 
 Recovery shows separate dated HRV, resting-heart-rate and sleep-duration observations. It distinguishes missing readings, conflicting readings, baselines still forming and comparisons against earlier personal medians. The existing saved-readings table remains available.
 
 Base44 source revision `18304e4` passed 1,124 tests across 164 suites, lint, typecheck, production build and the source-map guard. Component tests exercise a backend-generated report, one request across three views, refresh after invalidation and UI isolation on account switch. Vite still warns about a 510 kB chunk. Signed-in hosted browser acceptance is pending. This milestone stays in the editor candidate until release gates pass.
+
+### P0-B/P1-D — Private mathematical research and individual calibration
+
+Maintain the confidential backend research register at `base44/private-science/RESEARCH_REGISTER.md`. Published mathematical background must be distinguished from user-owned implementation and novel research. Record derivations, versioned source, units, assumptions, validation, uncertainty and release state privately. No frontend imports, public assets, athlete API or LLM exposure. Evaluate bounded personalized parameter candidates against fixed and naive baselines using chronological calibration and untouched holdout observations. Treat smoothing benchmarks as research only, not fitted physiology; require identifiability and actual athlete validation before any production model or plan decision.
+
+### Scientific knowledge base
+Maintain the private scientific research library, bibliography and method catalog under `base44/private-science/`. Research references are background evidence, not independent validation of the application. Require method-level source and implementation review, uncertainty, reproducible experiments and claim governance before releasing new intelligence.

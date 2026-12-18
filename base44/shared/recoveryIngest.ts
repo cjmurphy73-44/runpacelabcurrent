@@ -185,6 +185,20 @@ export function normalizeSuuntoRecovery(r: any): NormalizedRecovery | null {
   };
 }
 
+const SIGNAL_FIELDS = [
+  'hrv', 'sleep_score', 'sleep_duration_hours', 'resting_hr',
+  'body_battery', 'stress_score', 'provider_readiness_score',
+] as const;
+
+/** True when the stored day already holds every signal this payload carries. */
+export function coversIncoming(existing: any, incoming: NormalizedRecovery): boolean {
+  if (!existing) return false;
+  for (const field of SIGNAL_FIELDS) {
+    if (incoming[field] != null && existing[field] == null) return false;
+  }
+  return true;
+}
+
 // Upsert DailyMetrics with auto-override + holistic readiness; log idempotency.
 // `history` = recent DailyMetrics (any order) used to derive rolling baselines.
 // `preloaded` lets a multi-day sync hand in already-fetched lookups (one read for the whole
@@ -200,12 +214,22 @@ export async function ingestRecovery(
 ) {
   // Idempotency: recovery event keyed on provider + athlete + date.
   const eventId = `${source}:${athleteId}:${normalized.date}:recovery`;
+  let seen = false;
   try {
-    const seen = preloaded?.eventIds
+    seen = preloaded?.eventIds
       ? preloaded.eventIds.has(eventId)
       : (await base44.asServiceRole.entities.WebhookEvent.filter({ event_id: eventId })).length > 0;
-    if (seen) return { skipped: true, idempotent: true };
   } catch { /* fail open */ }
+
+  // Auto-override: wearable writes win over any manual entry for this date.
+  const rec = preloaded?.metricsByDate
+    ? preloaded.metricsByDate.get(normalized.date)
+    : (await base44.asServiceRole.entities.DailyMetrics.filter({ athlete_id: athleteId, date: normalized.date }))[0];
+
+  // Idempotency is per signal, not per day. The first sync for a date may have carried only
+  // resting heart rate; a later sync bringing HRV or sleep for that same date must still
+  // write, otherwise a partial provider response becomes permanently partial.
+  if (seen && coversIncoming(rec, normalized)) return { skipped: true, idempotent: true };
 
   const hrvBase = computeBaseline(history, 'hrv');
   const rhrBase = computeBaseline(history, 'resting_hr');
@@ -225,11 +249,6 @@ export async function ingestRecovery(
     stress_score: normalized.stress_score,
     tsb,
   }, { hrv: hrvBase, resting_hr: rhrBase, sleep_score: sleepBase, sleep_duration_hours: sleepDurBase });
-
-  // Auto-override: wearable writes win over any manual entry for this date.
-  const rec = preloaded?.metricsByDate
-    ? preloaded.metricsByDate.get(normalized.date)
-    : (await base44.asServiceRole.entities.DailyMetrics.filter({ athlete_id: athleteId, date: normalized.date }))[0];
 
   const payload: any = {
     readiness_score: holistic,
@@ -258,7 +277,9 @@ export async function ingestRecovery(
   // Keep the caller's preloaded maps current so later days in the same sync see this write.
   if (preloaded?.metricsByDate) preloaded.metricsByDate.set(normalized.date, { ...(rec || {}), athlete_id: athleteId, date: normalized.date, ...payload, id: recordId });
 
-  try { await base44.asServiceRole.entities.WebhookEvent.create({ event_id: eventId, provider: source, athlete_id: athleteId, outcome: 'created' }); } catch { /* best-effort */ }
+  if (!seen) {
+    try { await base44.asServiceRole.entities.WebhookEvent.create({ event_id: eventId, provider: source, athlete_id: athleteId, outcome: 'created' }); } catch { /* best-effort */ }
+  }
   if (preloaded?.eventIds) preloaded.eventIds.add(eventId);
   return { skipped: false, daily_metrics_id: recordId, holistic_readiness: holistic };
 }

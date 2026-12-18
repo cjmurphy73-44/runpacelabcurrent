@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { lazy, Suspense, useEffect, useState, useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { shouldRefreshAthleteHome } from "@/lib/athleteHomeFreshness";
 import { invalidateAthleteTrainingViews } from "@/lib/invalidateAthleteTrainingViews";
@@ -8,26 +8,28 @@ import { loadActiveSchedule } from "@/services/activeSchedule";
 import moment from "moment";
 import OnboardingFlow from "@/components/dashboard/OnboardingFlow";
 import { resolveHomeAthleteProfile } from "@/lib/resolveHomeAthleteProfile";
-import FitnessStats from "@/components/dashboard/FitnessStats";
+const FitnessStats = lazy(() => import("@/components/dashboard/FitnessStats"));
 import FitnessSourceNotice from "@/components/dashboard/FitnessSourceNotice";
 import RecentWorkouts from "@/components/dashboard/RecentWorkouts";
-import CoachMessageFeed from "@/components/dashboard/CoachMessageFeed";
-import WeeklySummary from "@/components/dashboard/WeeklySummary";
-import RecoveryLab from "@/components/dashboard/RecoveryLab";
-import DataCommandCenter from "@/components/dashboard/DataCommandCenter";
-import CoachAdvice from "@/components/dashboard/CoachAdvice";
-import BaselineHistoryMatrix from "@/components/dashboard/BaselineHistoryMatrix";
+const CoachMessageFeed = lazy(() => import("@/components/dashboard/CoachMessageFeed"));
+const WeeklySummary = lazy(() => import("@/components/dashboard/WeeklySummary"));
+const RecoveryLab = lazy(() => import("@/components/dashboard/RecoveryLab"));
+const DataCommandCenter = lazy(() => import("@/components/dashboard/DataCommandCenter"));
+const CoachAdvice = lazy(() => import("@/components/dashboard/CoachAdvice"));
+const BaselineHistoryMatrix = lazy(() => import("@/components/dashboard/BaselineHistoryMatrix"));
 import ReadinessScoreCard from "@/components/dashboard/ReadinessScoreCard";
-import AutonomicStressCard from "@/components/dashboard/AutonomicStressCard";
-import SleepEnergyCard from "@/components/dashboard/SleepEnergyCard";
-import HolisticFactorsLog from "@/components/dashboard/HolisticFactorsLog";
+const AutonomicStressCard = lazy(() => import("@/components/dashboard/AutonomicStressCard"));
+const SleepEnergyCard = lazy(() => import("@/components/dashboard/SleepEnergyCard"));
+const HolisticFactorsLog = lazy(() => import("@/components/dashboard/HolisticFactorsLog"));
 import TodaySessionCard from "@/components/dashboard/TodaySessionCard";
 import HomeTrainingWeek from "@/components/dashboard/HomeTrainingWeek";
-import WeeklyVolumeLine from "@/components/dashboard/WeeklyVolumeLine";
+const WeeklyVolumeLine = lazy(() => import("@/components/dashboard/WeeklyVolumeLine"));
 import DashboardGreeting from "@/components/dashboard/DashboardGreeting";
+import WeeklyIntelligenceCard from "@/components/dashboard/WeeklyIntelligenceCard";
+import AdaptationOutlookCard from "@/components/dashboard/AdaptationOutlookCard";
 
-import HorizonStrip from "@/components/dashboard/HorizonStrip";
-import LoadFatigueChart from "@/components/dashboard/LoadFatigueChart";
+const HorizonStrip = lazy(() => import("@/components/dashboard/HorizonStrip"));
+const LoadFatigueChart = lazy(() => import("@/components/dashboard/LoadFatigueChart"));
 
 import DashboardRangeControls from "@/components/dashboard/DashboardRangeControls";
 import { FitnessProvider } from "@/context/FitnessContext";
@@ -40,16 +42,16 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion";
 import WidgetBoundary from "@/components/common/WidgetBoundary";
-import WorkoutLogWizard from "@/components/workout/WorkoutLogWizard";
-import CalibrationMeter from "@/components/dashboard/CalibrationMeter";
+const WorkoutLogWizard = lazy(() => import("@/components/workout/WorkoutLogWizard"));
+const CalibrationMeter = lazy(() => import("@/components/dashboard/CalibrationMeter"));
 import FirstDataPanel from "@/components/onboarding/FirstDataPanel";
 import PlannedActualReconciliation from "@/components/dashboard/PlannedActualReconciliation";
-import CoachBriefing from "@/components/dashboard/CoachBriefing";
+const CoachBriefing = lazy(() => import("@/components/dashboard/CoachBriefing"));
 import AthleteEvidencePanel from "@/components/dashboard/AthleteEvidencePanel";
-import PhysiologyStrip from "@/components/dashboard/PhysiologyStrip";
+const PhysiologyStrip = lazy(() => import("@/components/dashboard/PhysiologyStrip"));
 import WearableSyncBar from "@/components/dashboard/WearableSyncBar";
 import AnomalyAlertBanner from "@/components/dashboard/AnomalyAlertBanner";
-import AISynthesisCard from "@/components/dashboard/AISynthesisCard";
+const AISynthesisCard = lazy(() => import("@/components/dashboard/AISynthesisCard"));
 import { TrendingUp, Activity, MessageCircle, HeartPulse, ArrowRight, Plus, Upload, LogIn } from "lucide-react";
 
 export default function Home() {
@@ -260,6 +262,12 @@ function AthleteHome({ user, redirectToLogin }) {
           <>
           <div className="space-y-4 sm:space-y-5">
           <DashboardGreeting athlete={athlete} />
+          <WidgetBoundary name="Weekly intelligence">
+            <WeeklyIntelligenceCard athleteId={athlete.id} />
+          </WidgetBoundary>
+          <WidgetBoundary name="Training response">
+            <AdaptationOutlookCard athleteId={athlete.id} />
+          </WidgetBoundary>
           <section className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <WidgetBoundary name="Today's session"><TodaySessionCard athlete={athlete} schedule={schedule} /></WidgetBoundary>
             <WidgetBoundary name="Readiness score"><ReadinessScoreCard /></WidgetBoundary>
@@ -302,7 +310,7 @@ function AthleteHome({ user, redirectToLogin }) {
               Open coach <ArrowRight className="h-4 w-4 text-primary" aria-hidden="true" />
             </Link>
           </div>
-          <WidgetBoundary name="Coach briefing"><CoachBriefing athlete={athlete} /></WidgetBoundary>
+          <Suspense fallback={<p className="text-xs text-muted-foreground">Loading coaching summary…</p>}><WidgetBoundary name="Coach briefing"><CoachBriefing athlete={athlete} /></WidgetBoundary></Suspense>
         </CollapsibleSection>
 
         {/* 4, Coach notes (collapsible) */}
@@ -313,8 +321,10 @@ function AthleteHome({ user, redirectToLogin }) {
           defaultOpen={false}
         >
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            <WidgetBoundary name="Coach advice"><CoachAdvice /></WidgetBoundary>
-            <WidgetBoundary name="Coach message feed"><CoachMessageFeed messages={messages} /></WidgetBoundary>
+            <Suspense fallback={<p className="text-xs text-muted-foreground">Loading coach notes…</p>}>
+              <WidgetBoundary name="Coach advice"><CoachAdvice /></WidgetBoundary>
+              <WidgetBoundary name="Coach message feed"><CoachMessageFeed messages={messages} /></WidgetBoundary>
+            </Suspense>
           </div>
         </CollapsibleSection>
 
@@ -325,9 +335,11 @@ function AthleteHome({ user, redirectToLogin }) {
           icon={TrendingUp}
           deep
         >
-          <WidgetBoundary name="Weekly volume"><WeeklyVolumeLine athleteId={athlete.id} /></WidgetBoundary>
-          <WidgetBoundary name="Load & fatigue chart"><LoadFatigueChart completedSessions={loadTimelineWorkouts} plannedWorkouts={schedule?.sessions ?? []} /></WidgetBoundary>
-          <WidgetBoundary name="Horizon strip"><HorizonStrip athleteId={athlete.id} /></WidgetBoundary>
+          <Suspense fallback={<p className="text-xs text-muted-foreground">Loading training trends…</p>}>
+            <WidgetBoundary name="Weekly volume"><WeeklyVolumeLine athleteId={athlete.id} /></WidgetBoundary>
+            <WidgetBoundary name="Load & fatigue chart"><LoadFatigueChart completedSessions={loadTimelineWorkouts} plannedWorkouts={schedule?.sessions ?? []} /></WidgetBoundary>
+            <WidgetBoundary name="Horizon strip"><HorizonStrip athleteId={athlete.id} /></WidgetBoundary>
+          </Suspense>
         </CollapsibleSection>
 
         {/* 6, Planned vs. Actual (collapsible) */}
@@ -348,17 +360,19 @@ function AthleteHome({ user, redirectToLogin }) {
           icon={HeartPulse}
           deep
         >
-          <WidgetBoundary name="Physiology strip"><PhysiologyStrip athlete={athlete} /></WidgetBoundary>
-          <WidgetBoundary name="Calibration meter"><CalibrationMeter athlete={athlete} athleteId={athlete.id} /></WidgetBoundary>
-          <WidgetBoundary name="AI synthesis"><AISynthesisCard athleteId={athlete.id} /></WidgetBoundary>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-            <WidgetBoundary name="Sleep & energy"><SleepEnergyCard /></WidgetBoundary>
-            <WidgetBoundary name="Autonomic stress"><AutonomicStressCard /></WidgetBoundary>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <WidgetBoundary name="Recovery lab"><RecoveryLab athleteId={athlete.id} /></WidgetBoundary>
-            <WidgetBoundary name="Holistic factors"><HolisticFactorsLog athleteId={athlete.id} /></WidgetBoundary>
-          </div>
+          <Suspense fallback={<p className="text-xs text-muted-foreground">Loading recovery insights…</p>}>
+            <WidgetBoundary name="Physiology strip"><PhysiologyStrip athlete={athlete} /></WidgetBoundary>
+            <WidgetBoundary name="Calibration meter"><CalibrationMeter athlete={athlete} athleteId={athlete.id} /></WidgetBoundary>
+            <WidgetBoundary name="AI synthesis"><AISynthesisCard athleteId={athlete.id} /></WidgetBoundary>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <WidgetBoundary name="Sleep & energy"><SleepEnergyCard /></WidgetBoundary>
+              <WidgetBoundary name="Autonomic stress"><AutonomicStressCard /></WidgetBoundary>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <WidgetBoundary name="Recovery lab"><RecoveryLab athleteId={athlete.id} /></WidgetBoundary>
+              <WidgetBoundary name="Holistic factors"><HolisticFactorsLog athleteId={athlete.id} /></WidgetBoundary>
+            </div>
+          </Suspense>
         </CollapsibleSection>
 
           </div>
@@ -372,17 +386,19 @@ function AthleteHome({ user, redirectToLogin }) {
                 <AccordionItem value="advanced" className="border-0">
                   <AccordionTrigger className="text-base font-heading font-semibold">Advanced metrics</AccordionTrigger>
                   <AccordionContent className="space-y-8 pt-4">
-                    <WidgetBoundary name="Dashboard range controls"><DashboardRangeControls /></WidgetBoundary>
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                      <div className="lg:col-span-2">
-                        <WidgetBoundary name="Fitness stats"><FitnessStats athlete={athlete} /></WidgetBoundary>
+                    <Suspense fallback={<p className="text-xs text-muted-foreground">Loading advanced metrics…</p>}>
+                      <WidgetBoundary name="Dashboard range controls"><DashboardRangeControls /></WidgetBoundary>
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <div className="lg:col-span-2">
+                          <WidgetBoundary name="Fitness stats"><FitnessStats athlete={athlete} /></WidgetBoundary>
+                        </div>
+                        <WidgetBoundary name="Baseline history"><BaselineHistoryMatrix athleteId={athlete.id} /></WidgetBoundary>
                       </div>
-                      <WidgetBoundary name="Baseline history"><BaselineHistoryMatrix athleteId={athlete.id} /></WidgetBoundary>
-                    </div>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                      <WidgetBoundary name="Weekly summary"><WeeklySummary /></WidgetBoundary>
-                      <WidgetBoundary name="Data command center"><DataCommandCenter athleteId={athlete.id} /></WidgetBoundary>
-                    </div>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <WidgetBoundary name="Weekly summary"><WeeklySummary /></WidgetBoundary>
+                        <WidgetBoundary name="Data command center"><DataCommandCenter athleteId={athlete.id} /></WidgetBoundary>
+                      </div>
+                    </Suspense>
                   </AccordionContent>
                 </AccordionItem>
               </Accordion>
@@ -390,13 +406,17 @@ function AthleteHome({ user, redirectToLogin }) {
           </Card>
         )}
       </PageShell>
-      <WorkoutLogWizard
-        key={`${user?.id}:${athlete.id}`}
-        open={manualOpen}
-        onClose={() => setManualOpen(false)}
-        athleteId={athlete.id}
-        onSaved={() => { void refreshDashboard(athlete.id); }}
-      />
+      {manualOpen && (
+        <Suspense fallback={null}>
+          <WorkoutLogWizard
+            key={`${user?.id}:${athlete.id}`}
+            open={manualOpen}
+            onClose={() => setManualOpen(false)}
+            athleteId={athlete.id}
+            onSaved={() => { void refreshDashboard(athlete.id); }}
+          />
+        </Suspense>
+      )}
     </FitnessProvider>
   );
 }

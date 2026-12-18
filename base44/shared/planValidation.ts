@@ -10,7 +10,7 @@
 // anything is written. When validation fails the caller returns a clear,
 // recoverable error without partially applying changes.
 
-export const PLAN_SPORTS = ['running', 'cycling', 'swimming', 'strength', 'triathlon', 'other'];
+export const PLAN_SPORTS = ['running', 'cycling', 'swimming', 'strength', 'walking', 'triathlon', 'other'];
 export const PLAN_INTENSITY_ZONES = ['rest', 'recovery', 'easy', 'tempo', 'threshold', 'interval', 'long', 'race', 'Z1', 'Z2', 'Z3', 'Z4', 'Z5', ''];
 const MAX_DURATION_MIN = 600; // 10 h — anything beyond is implausible for a single session
 
@@ -150,6 +150,17 @@ export function validatePlanAgainstPeriodization(plan: any, periodization: any):
   const weekly: PeriodizationCheck['weekly'] = [];
   if (weeks.length === 0) return { valid: true, errors: [], weekly };
 
+  // A return block caps effort for its opening weeks. This is the safety-critical part of a
+  // graded return, so it is enforced here rather than trusted to the model.
+  const capUntil = typeof periodization?.intensity_cap?.until_week === 'number'
+    ? periodization.intensity_cap.until_week : 0;
+  const HARD_EFFORT_ZONES = new Set(['z3', 'z4', 'z5', 'tempo', 'threshold', 'interval', 'race']);
+  const isHardEffort = (day: any) => {
+    if (!day || day.session_type === 'rest') return false;
+    if (day.session_type === 'quality' || day.session_type === 'race') return true;
+    return HARD_EFFORT_ZONES.has(String(day.prescribed_intensity_zone || '').trim().toLowerCase());
+  };
+
   const planWeeks: any[] = Array.isArray(plan?.weekly_plans) ? plan.weekly_plans : [];
   const byNumber = new Map<number, any>();
   planWeeks.forEach((w, i) => byNumber.set(typeof w?.week_number === 'number' ? w.week_number : i + 1, w));
@@ -173,6 +184,22 @@ export function validatePlanAgainstPeriodization(plan: any, periodization: any):
       if (day.session_type !== 'rest') actual += minutes;
     }
     weekly.push({ week_number: week.week_number, kind: week.kind, target: week.target_minutes, actual });
+
+    if (capUntil > 0 && week.week_number <= capUntil) {
+      const hard = days.find(isHardEffort);
+      if (hard) {
+        errors.push(`Week ${week.week_number} ${hard.date}: "${hard.prescribed_intensity_zone || hard.session_type}" is above the easy-effort cap for a graded return`);
+      }
+    }
+
+    // Without clearance a return block must not contain running at all, whatever the model wrote.
+    if (periodization?.mode === 'return_to_training' && periodization?.run_allowed === false) {
+      const running = days.find((d: any) => d && d.session_type !== 'rest' &&
+        String(d.sport || '').trim().toLowerCase() === 'running');
+      if (running) {
+        errors.push(`Week ${week.week_number} ${running.date}: running is prescribed but a return to running has not been cleared`);
+      }
+    }
 
     const target = typeof week.target_minutes === 'number' ? week.target_minutes : 0;
     if (target > 0) {

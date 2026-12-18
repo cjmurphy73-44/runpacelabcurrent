@@ -12,6 +12,7 @@ import { resolveSessionLoad } from '../../shared/loadModel.ts';
 import { computeDecouplingAndEF, computeNgpSeries } from '../../shared/physiology.ts';
 import { inlineWorkoutStream } from '../../shared/streamValidity.ts';
 import { parseCsv, parseTcx } from '../../shared/workoutParsers.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 import { VALID_WORKOUT_SPORTS as VALID_SPORTS, normalizeSport } from '../../shared/workoutSports.ts';
 
 const GARMIN_EPOCH_OFFSET_SEC = 631065600; // seconds between Unix epoch and FIT/Garmin epoch (1989-12-31)
@@ -489,6 +490,7 @@ Deno.serve(async (req) => {
           session_tss: sessionTss,
           load_source: loadSource,
           load_coverage_pct: loadCoverage,
+          ...(summarizeSensorCoverage(stream, parsed.duration_seconds || Math.round(durationMinutes * 60)) ? { power_coverage_pct: summarizeSensorCoverage(stream, parsed.duration_seconds || Math.round(durationMinutes * 60)).power_pct } : {}),
           efficiency_factor: efficiency_factor ?? undefined,
           aerobic_decoupling: aerobic_decoupling ?? undefined,
           streams: inlineWorkoutStream(stream),

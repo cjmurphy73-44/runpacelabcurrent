@@ -14,7 +14,13 @@ const safeMinutes = (s: any) => {
 const round = (v: number) => Math.round(v);
 export function buildBriefingEvidence(
   athlete: any, workouts: any[], metrics: any[], coachMessages: any[], today: string,
-  options: { historyTruncated?: boolean; metricsTruncated?: boolean; messagesUnavailable?: boolean } = {},
+  options: {
+    historyTruncated?: boolean;
+    metricsTruncated?: boolean;
+    messagesUnavailable?: boolean;
+    weekly?: any;
+    adaptation?: any;
+  } = {},
 ) {
   const now = dayMs(today);
   if (now === null || !Array.isArray(workouts) || !Array.isArray(metrics) || !Array.isArray(coachMessages)) {
@@ -83,6 +89,10 @@ export function buildBriefingEvidence(
       incomplete_coverage: coverageIncomplete,
       unrecorded_days_are_not_rest: true,
     },
+    // Authoritative continuity sources, already reduced to text and values by the
+    // handler. Never raw rows, identifiers or athlete-authored notes.
+    weekly: options.weekly ?? null,
+    adaptation: options.adaptation ?? null,
   };
 }
 
@@ -110,8 +120,17 @@ export function deterministicBriefing(evidence: any) {
   const action = caution
     ? 'Confirm your current symptoms and any return-to-training restrictions before changing volume or intensity.'
     : 'Check whether changes were intentional and whether any workouts are missing before adjusting your plan.';
+  // The stored weekly synthesis is the authoritative statement of this week, and the
+  // adaptation record is authoritative for the multi-week direction. Neither is
+  // recomputed here, so the briefing cannot disagree with the cards that show them.
+  const weekLine = evidence.weekly?.available && evidence.weekly.headline
+    ? evidence.weekly.headline
+    : comparison;
+  const trendLine = evidence.adaptation?.available
+    ? `Across recent weeks the recorded signals read ${evidence.adaptation.state} at ${evidence.adaptation.confidence} confidence.`
+    : '';
   return {
-    assessment: `${comparison} ${contextLine}`,
+    assessment: [weekLine, trendLine, contextLine].filter(Boolean).join(' '),
     next_step: action,
     evidence_note: model,
     highlights: [{ tone: 'neutral', title: 'Recorded training', text: comparison },
@@ -129,5 +148,16 @@ export function briefingIsGrounded(candidate: any, evidence: any) {
   if (/fitness (?:has |is |will )?(?:fallen|declin|lost)|losing (?:your )?fitness|ready to (?:race|train hard)|cleared to|injury (?:is |has )?(?:healed|resolved)|you (?:must|should) (?:increase|push|ramp)|(?:recovery|maintenance) phase rather than building/i.test(content)) return false;
   if (evidence.injury_context !== 'not_verified' &&
     /(?:increase|build|push|ramp|progress|resume) (?:your |the )?(?:volume|intensity|running|training|load)/i.test(content)) return false;
+  // The adaptation record decides direction. A model may not upgrade an uncertain or
+  // detraining block into progress, nor invent a decline the data did not measure.
+  const adaptation = evidence.adaptation;
+  if (adaptation?.available) {
+    if (adaptation.state !== 'detraining' &&
+      /(?:detrain|losing (?:your )?fitness|fitness (?:has |is )?(?:fallen|declin))/i.test(content)) return false;
+    if (adaptation.state !== 'progressing' &&
+      /(?:you (?:are|'re) (?:progressing|improving)|(?:training|fitness) (?:is|has) (?:progressing|improving|improved)|clear progress|gaining fitness)/i.test(content)) return false;
+    if (adaptation.performance_available === false &&
+      /(?:measured|proven) (?:improvement|progress)|speed per heartbeat/i.test(content)) return false;
+  }
   return true;
 }

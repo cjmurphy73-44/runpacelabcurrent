@@ -21,6 +21,17 @@ function buildRows(biometricTelemetry) {
 export default function RecoveryLab({ athleteId }) {
   const { biometricTelemetry, loading } = useFitness();
   const rows = useMemo(() => buildRows(biometricTelemetry), [biometricTelemetry]);
+  const coverage = useMemo(() => {
+    const count = (test) => rows.filter(test).length;
+    return {
+      days: rows.length,
+      hrv: count((r) => typeof r.hrv_ms === "number"),
+      sleep: count((r) => r.sleep_duration_hours != null || r.sleep_score != null),
+      rhr: count((r) => typeof r.resting_hr === "number"),
+    };
+  }, [rows]);
+  const incomplete = coverage.days > 0 &&
+    (coverage.hrv < coverage.days || coverage.sleep < coverage.days || coverage.rhr < coverage.days);
 
   return (
     <Card>
@@ -33,7 +44,13 @@ export default function RecoveryLab({ athleteId }) {
             ) : rows.length === 0 ? (
               <p className="text-sm text-muted-foreground">No biometric data yet, drop a file or log today's metrics.</p>
             ) : (
-              <table className="w-full text-sm">
+              <>
+                {incomplete && (
+                  <p className="mb-2 text-xs text-muted-foreground">
+                    Across {coverage.days} days: resting heart rate on {coverage.rhr}, HRV on {coverage.hrv}, sleep on {coverage.sleep}. Missing fields stay blank rather than being estimated.
+                  </p>
+                )}
+                <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-xs text-muted-foreground border-b border-border">
                     <th className="py-2 pr-3">Date</th>
@@ -64,7 +81,8 @@ export default function RecoveryLab({ athleteId }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+                </table>
+              </>
             )}
           </div>
           <div className="space-y-4 border-t md:border-t-0 md:border-l border-border pt-4 md:pt-0 md:pl-6">
