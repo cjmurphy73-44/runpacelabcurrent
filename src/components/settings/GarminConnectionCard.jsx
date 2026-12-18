@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQueryClient } from "@tanstack/react-query";
 import { summarizeProviderSyncResult } from "@/lib/providerSyncResult";
+import { deviceConnectionState } from "@/lib/deviceConnectionState";
 import { Button } from "@/components/ui/button";
 import {
   Watch, Loader2, Link2, CheckCircle2, RefreshCw, Unlink, AlertTriangle,
@@ -11,13 +12,6 @@ import {
 // tell at a glance whether data is flowing, what is being synced, when it last
 // worked, and what to do about it, without reading an error code.
 const SYNCED = "Workouts, sleep, HRV and resting heart rate";
-
-function whenLabel(iso) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-}
 
 export default function GarminConnectionCard({ athleteId }) {
   const queryClient = useQueryClient();
@@ -136,18 +130,11 @@ export default function GarminConnectionCard({ athleteId }) {
 
   const connected = Boolean(status?.connected);
   const needsReconnect = Boolean(status?.needs_reconnect);
-  const unknown = Boolean(status?.unknown);
-  const lastSync = whenLabel(status?.last_sync_at);
-
-  const stateLine = loading
-    ? "Checking…"
-    : unknown
-      ? "Connection state unavailable right now."
-      : connected
-        ? lastSync ? `Last sync ${lastSync}` : "Connected, sync whenever you're ready"
-        : needsReconnect
-          ? "Authorization expired, reconnect to resume syncing"
-          : "Not connected";
+  const deviceState = deviceConnectionState({
+    status,
+    failed: Boolean(status?.unknown),
+    checking: loading,
+  });
 
   return (
     <div className="space-y-2">
@@ -170,7 +157,7 @@ export default function GarminConnectionCard({ athleteId }) {
                 </span>
               )}
             </p>
-            <p className="text-xs text-muted-foreground mt-0.5">{stateLine}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">{deviceState.sentence}</p>
             <p className="text-xs text-muted-foreground mt-1">{SYNCED}.</p>
             {connected && status?.last_error && (
               <p className="text-xs text-destructive mt-1">{status.last_error}</p>

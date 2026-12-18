@@ -20,6 +20,7 @@ import { assertSafeFileUrl } from '../../shared/urlGuard.ts';
 import { inlineWorkoutStream, isUsableTelemetry, MAX_STREAM_SAMPLES } from '../../shared/streamValidity.ts';
 import { garminConfig, refreshGarminToken } from '../../shared/garminAuth.ts';
 import { corosAccessToken, queryCorosRecords, downloadCorosFit } from '../../shared/corosMcp.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 import { corosActivityId } from '../../shared/corosActivityIdentity.ts';
 
 const BATCH_SIZE = 25;
@@ -241,6 +242,8 @@ async function processSession(base44, athlete, session, restHr, maxHr) {
     source_format: dominantFileType(payloads) || session.source_format || 'fit',
   };
   if (masterLaps.length > 0) update.laps = masterLaps;
+  const sensorCoverage = summarizeSensorCoverage(masterStream, durationSeconds);
+  if (sensorCoverage) update.power_coverage_pct = sensorCoverage.power_pct;
   if (!session.avg_hr && avgHr) update.avg_hr = avgHr;
   if (!session.max_hr && sessionMaxHr) update.max_hr = sessionMaxHr;
   if (!session.avg_power && summary?.avg_power) update.avg_power = summary.avg_power;

@@ -41,6 +41,34 @@ const DAY_MS = 86_400_000;
 export type PeriodizationTier = 'conservative' | 'intermediate' | 'aggressive';
 export type PeriodizationWeekKind = 'build' | 'deload' | 'taper' | 'race' | 'post_race';
 
+/**
+ * How a block is shaped.
+ * - race_anchored: the calendar of upcoming races decides the horizon, the taper and the peak.
+ * - general: no race. A fixed-length block of regular training that progresses on the
+ *   athlete's own load history and can be repeated or extended.
+ * - return_to_training: a graded return after injury. It opens well below the athlete's
+ *   pre-injury volume, steps up only after a week passes without a reaction, caps intensity
+ *   to easy effort for the first weeks, and never exceeds the pre-injury baseline.
+ */
+export type PlanMode = 'race_anchored' | 'general' | 'return_to_training';
+
+export interface ReturnContext {
+  /** Free-text injury or area, used only for wording in the plan. */
+  area?: string | null;
+  /** ISO date the injury or flare-up last produced symptoms. */
+  last_symptom_date?: string | null;
+  /** Whether a clinician has cleared a return to running. Unknown is treated as not cleared. */
+  cleared_to_run?: boolean | null;
+}
+
+/** One week of the graded walk/run ladder, so the athlete knows exactly what to do. */
+export interface ReturnStage {
+  week_number: number;
+  stage: number;
+  label: string;
+  running: boolean;
+}
+
 export interface RaceGoalInput {
   name?: string;
   date: string;
@@ -53,6 +81,11 @@ export interface PeriodizationInput {
   today: string;
   raceGoals?: RaceGoalInput[] | null;
   tier?: string | null;
+  /** Defaults to race_anchored when races are supplied, otherwise general. */
+  mode?: string | null;
+  /** Explicit block length for a block with no race to end it. Clamped 4-12 weeks. */
+  blockWeeks?: number | null;
+  returnContext?: ReturnContext | null;
   currentCtl?: number | null;
   currentTsb?: number | null;
   /** Weekly training minutes, chronological (oldest first), most recent last. */
@@ -105,6 +138,14 @@ export interface PeriodizationPlan {
   /** Human-readable reasons for the numbers, safe to show the athlete. */
   notes: string[];
   ramp_gate: number;
+  mode: PlanMode;
+  /** Length of this block in weeks. A rolling plan repeats it. */
+  block_weeks: number;
+  /** Effort ceiling for the opening weeks of a return block, enforced by the plan validator. */
+  intensity_cap: { until_week: number; max_zone: string } | null;
+  return_progression: ReturnStage[];
+  /** False when a return block has no clearance to run, so it prescribes no running at all. */
+  run_allowed: boolean;
 }
 
 interface TierConfig {
@@ -153,6 +194,28 @@ const TAPER_FACTORS: Record<number, number[]> = {
 const RACE_WEEK_FACTOR = 0.55;
 const POST_RACE_FACTOR = 0.55;
 const DELOAD_FACTOR = 0.7;
+
+// Return-to-training. A returning athlete opens at a fraction of their pre-injury volume and
+// holds there for two weeks, then steps up one increment at a time with a holding week after
+// every two steps. The block never exceeds the pre-injury baseline, so a return block can
+// restore capacity but never build past it.
+const RETURN_OPENING_FACTOR = 0.4;
+const RETURN_HOLD_WEEKS = 2;
+const RETURN_STEP_PCT = 10;
+const RETURN_INTENSITY_CAP_WEEKS = 4;
+
+// Graded walk/run ladder. Each symptom-free week advances one stage; a reaction holds the
+// athlete at their current stage rather than advancing.
+const RETURN_LADDER = [
+  { run: 1, walk: 2, repeats: 8 },
+  { run: 2, walk: 2, repeats: 6 },
+  { run: 3, walk: 2, repeats: 5 },
+  { run: 5, walk: 2, repeats: 4 },
+  { run: 8, walk: 2, repeats: 3 },
+  { run: 10, walk: 1, repeats: 2 },
+  { run: 20, walk: 0, repeats: 1 },
+  { run: 30, walk: 0, repeats: 1 },
+];
 const MAX_GROWTH_MULTIPLE = 2.2;
 const MIN_WEEKLY_MINUTES = 60;
 const MAX_WEEKLY_MINUTES = 900;
@@ -163,6 +226,7 @@ const FOCUS_BY_PHASE: Record<string, string> = {
   Build: 'Threshold development: sustained tempo, progressing long run',
   Peak: 'Race-specific sharpening: VO2max intervals, race-pace blocks',
   Recovery: 'Planned deload: reduced volume, keep some intensity',
+  Return: 'Graded return: walk/run ladder, easy effort only, progress on a symptom-free week',
   Taper: 'Taper: volume down, intensity and race-pace touch retained',
   'Race week': 'Race week: priming, short activation, race execution',
   'Post-race recovery': 'Post-race recovery: easy movement, restore before rebuilding',
@@ -205,6 +269,11 @@ function normalizeTier(tier: string | null | undefined): PeriodizationTier {
   if (tier === 'intermediate' || tier === 'moderate') return 'intermediate';
   if (tier === 'aggressive') return 'aggressive';
   return 'conservative';
+}
+
+function normalizeMode(mode: string | null | undefined, raceCount: number): PlanMode {
+  if (mode === 'race_anchored' || mode === 'general' || mode === 'return_to_training') return mode;
+  return raceCount > 0 ? 'race_anchored' : 'general';
 }
 
 function classifyDistance(distance: string | undefined | null): DistanceClass {
@@ -290,9 +359,16 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
   const todayMs = parseISODate(input.today);
   const today = todayMs == null ? toISODate(Date.now()) : toISODate(todayMs);
 
-  const goals = (Array.isArray(input.raceGoals) ? input.raceGoals : [])
-    .filter((g) => g && parseISODate(g.date) != null && g.date >= today)
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const suppliedGoals = Array.isArray(input.raceGoals) ? input.raceGoals : [];
+  const mode = normalizeMode(input.mode, suppliedGoals.length);
+
+  // A block with no race to build toward must not inherit taper or race marking from a goal
+  // the athlete is not planning for, so goals only exist in race mode.
+  const goals = mode === 'race_anchored'
+    ? suppliedGoals
+      .filter((g) => g && parseISODate(g.date) != null && g.date >= today)
+      .sort((a, b) => a.date.localeCompare(b.date))
+    : [];
 
   const primaryRace = goals[0] || null;
   const distanceClass = classifyDistance(primaryRace?.distance);
@@ -307,7 +383,15 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
   // When the race fits inside the distance cap, one recovery week is appended.
   const raceInsideCap = goals.length > 0 && weeksToLastGoal <= distanceClass.capWeeks;
   const horizonCap = distanceClass.capWeeks + (raceInsideCap ? 1 : 0);
-  const horizon = clamp(Math.max(weeksToLastGoal + (raceInsideCap ? 1 : 0), 4), 4, horizonCap);
+  // A block with no race is a fixed-length block the athlete repeats or extends, so its
+  // length is stated rather than derived from a calendar.
+  const requestedBlock = typeof input.blockWeeks === 'number' && Number.isFinite(input.blockWeeks)
+    ? Math.round(input.blockWeeks)
+    : null;
+  const defaultBlockWeeks = 6;
+  const horizon = mode === 'race_anchored'
+    ? clamp(Math.max(weeksToLastGoal + (raceInsideCap ? 1 : 0), 4), 4, horizonCap)
+    : clamp(requestedBlock ?? defaultBlockWeeks, 4, 12);
 
   const baseline = estimateBaselineWeeklyMinutes(input.weeklyMinutesHistory, tierKey);
   const gate = rampGate({ readinessScore: input.readinessScore, acwr: input.acwr, currentTsb: input.currentTsb });
@@ -372,13 +456,43 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
 
   // Forward pass: build weeks grow from the last non-deload target, special weeks are a
   // fraction of the peak reached before them.
-  let prevBuildTarget = baseline.minutes;
-  let peak = baseline.minutes;
+  const returnMode = mode === 'return_to_training';
+  const returnOpening = returnMode
+    ? round(clamp(baseline.minutes * RETURN_OPENING_FACTOR, MIN_WEEKLY_MINUTES, MAX_WEEKLY_MINUTES))
+    : baseline.minutes;
+  let prevBuildTarget = returnMode ? returnOpening : baseline.minutes;
+  let peak = returnMode ? returnOpening : baseline.minutes;
   let buildCount = 0;
 
   for (let i = 0; i < horizon; i++) {
     const week = weeks[i];
     const special = kind[i];
+
+    if (returnMode) {
+      // Hold for the first two weeks, then one step up, one step up, one hold. The block
+      // never rises above the volume the athlete held before the injury.
+      const holding = i < RETURN_HOLD_WEEKS || (i - RETURN_HOLD_WEEKS) % 3 === 2;
+      week.kind = 'build';
+      week.deload = false;
+      week.phase = 'Return';
+      if (holding) {
+        week.target_minutes = prevBuildTarget;
+        week.ramp_pct = 0;
+      } else {
+        week.target_minutes = round(clamp(
+          Math.min(prevBuildTarget * (1 + RETURN_STEP_PCT / 100), baseline.minutes),
+          MIN_WEEKLY_MINUTES,
+          MAX_WEEKLY_MINUTES,
+        ));
+        week.ramp_pct = RETURN_STEP_PCT;
+        prevBuildTarget = week.target_minutes;
+      }
+      week.target_hours = round(week.target_minutes / 60, 1);
+      week.target_load = round(week.target_minutes * 1.05);
+      week.focus = FOCUS_BY_PHASE.Return;
+      peak = Math.max(peak, week.target_minutes);
+      continue;
+    }
 
     if (special === 'race') {
       week.kind = 'race';
@@ -424,14 +538,35 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
   // Name the build phases by where they sit relative to the first race: the earliest
   // third builds the base, the middle develops threshold, the last sharpens.
   const firstRaceIdx = weeks.findIndex((w) => w.kind === 'race');
-  const buildIdx = weeks.map((w, i) => (w.kind === 'build' ? i : -1)).filter((i) => i >= 0);
+  // Return weeks keep their own phase: they are not building toward a peak.
+  const buildIdx = returnMode ? [] : weeks.map((w, i) => (w.kind === 'build' ? i : -1)).filter((i) => i >= 0);
   const referenceEnd = firstRaceIdx >= 0 ? firstRaceIdx : horizon;
   for (const i of buildIdx) {
     const position = referenceEnd > 0 ? i / referenceEnd : 0;
-    const phase = position < 0.34 ? 'Base' : position < 0.72 ? 'Build' : 'Peak';
+    // With no race there is nothing to sharpen for, so a general block only builds.
+    const phase = mode === 'general'
+      ? (position < 0.5 ? 'Base' : 'Build')
+      : (position < 0.34 ? 'Base' : position < 0.72 ? 'Build' : 'Peak');
     weeks[i].phase = phase;
     weeks[i].focus = FOCUS_BY_PHASE[phase] || FOCUS_BY_PHASE.Build;
   }
+
+  // The walk/run ladder for a return block, one stage per week.
+  const runAllowed = returnMode && input.returnContext?.cleared_to_run === true;
+  const returnProgression: ReturnStage[] = returnMode
+    ? weeks.map((week, i) => {
+      const entry = RETURN_LADDER[Math.min(i, RETURN_LADDER.length - 1)];
+      const label = entry.walk > 0
+        ? `${entry.repeats} x (${entry.run} min ${runAllowed ? 'run' : 'walk'} / ${entry.walk} min ${runAllowed ? 'walk' : 'easy cross-train'})`
+        : `continuous ${entry.run} min ${runAllowed ? 'run' : 'walking'}`;
+      return {
+        week_number: week.week_number,
+        stage: Math.min(i, RETURN_LADDER.length - 1) + 1,
+        label,
+        running: runAllowed && entry.run >= 5,
+      };
+    })
+    : [];
 
   const notes: string[] = [];
   if (baseline.weeks > 0) {
@@ -451,8 +586,19 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
     const taperWeeks = Math.min(distanceClass.taperWeeks, firstRaceIdx);
     notes.push(`${taperWeeks}-week taper for the ${distanceClass.id} race, volume down to ${Math.round(RACE_WEEK_FACTOR * 100)}% on race week with intensity retained.`);
   }
-  if (weeksToLastGoal > horizon) {
+  if (mode === 'race_anchored' && weeksToLastGoal > horizon) {
     notes.push(`Horizon capped at ${horizon} weeks of the ${weeksToLastGoal} available for a ${distanceClass.id} block; the remainder is described in the phase note.`);
+  }
+  if (mode === 'general') {
+    notes.push(`No race anchor: this is a ${horizon}-week block of regular training that progresses on your own recorded load. Repeat it or extend it when it ends.`);
+  }
+  if (returnMode) {
+    notes.push(`Graded return: the block opens at ${returnOpening} min/week, ${Math.round(RETURN_OPENING_FACTOR * 100)}% of your pre-injury volume, and holds for the first ${RETURN_HOLD_WEEKS} weeks.`);
+    notes.push(`It steps up ${RETURN_STEP_PCT}% at a time with a holding week after every two steps, and never rises above your pre-injury ${baseline.minutes} min/week in this block.`);
+    notes.push(runAllowed
+      ? 'Running is included as a graded walk/run ladder. Advance one stage only after a week with no increase in symptoms.'
+      : 'No running is prescribed in this block because a return to running has not been cleared. Sessions use walking, cross-training and strength.');
+    notes.push(`Intensity is capped to easy effort (Z2) for the first ${Math.min(RETURN_INTENSITY_CAP_WEEKS, horizon)} weeks.`);
   }
 
   return {
@@ -460,6 +606,13 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
     horizon_weeks: horizon,
     distance_class: distanceClass.id,
     primary_race: primaryRace,
+    mode,
+    block_weeks: horizon,
+    intensity_cap: returnMode
+      ? { until_week: Math.min(RETURN_INTENSITY_CAP_WEEKS, horizon), max_zone: 'Z2' }
+      : null,
+    return_progression: returnProgression,
+    run_allowed: runAllowed,
     weeks,
     guardrails: {
       max_session_minutes: tier.maxSessionMinutes,
@@ -478,11 +631,15 @@ export function buildPeriodization(input: PeriodizationInput): PeriodizationPlan
 
 /** Compact one-line-per-week table handed to the plan LLM as a hard constraint. */
 export function formatPeriodizationTable(plan: PeriodizationPlan): string {
+  const ladder = new Map((plan.return_progression || []).map((r) => [r.week_number, r.label]));
+  const capped = plan.intensity_cap;
   return plan.weeks
     .map((w) => {
       const tags = [w.kind];
       if (w.is_race_week && w.race_date) tags.push(`race ${w.race_date}`);
-      return `Week ${w.week_number} (${w.start_date} to ${w.end_date}) | phase: ${w.phase} | ${tags.join(', ')} | target ${w.target_minutes} min (~${w.target_hours} h, ~${w.target_load} TSS) | focus: ${w.focus}`;
+      if (capped && w.week_number <= capped.until_week) tags.push(`easy only (max ${capped.max_zone})`);
+      const step = ladder.get(w.week_number);
+      return `Week ${w.week_number} (${w.start_date} to ${w.end_date}) | phase: ${w.phase} | ${tags.join(', ')} | target ${w.target_minutes} min (~${w.target_hours} h, ~${w.target_load} TSS)${step ? ` | ladder: ${step}` : ''} | focus: ${w.focus}`;
     })
     .join('\n');
 }

@@ -18,6 +18,9 @@ import TrainingPlanTimeline from "@/components/trainingplan/TrainingPlanTimeline
 import TrainingPlanWeeklyBreakdown from "@/components/trainingplan/TrainingPlanWeeklyBreakdown";
 import TrainingPlanExtras from "@/components/trainingplan/TrainingPlanExtras";
 import AthletePlanAdjustmentReview from "@/components/trainingplan/AthletePlanAdjustmentReview";
+import AdaptiveProposalReview from "@/components/trainingplan/AdaptiveProposalReview";
+import OngoingPlanCard from "@/components/trainingplan/OngoingPlanCard";
+import ReturnProgressionCard from "@/components/trainingplan/ReturnProgressionCard";
 import { planCommitBlockReason } from "@/lib/planCommitGate";
 
 export default function TrainingPlan() {
@@ -226,6 +229,10 @@ export default function TrainingPlan() {
           <AlertDescription>Some previous sessions may still appear in your calendar.</AlertDescription>
         </Alert>
       )}
+      {!isDraft && plan?.rolling && (
+        <OngoingPlanCard plan={plan} onExtended={load} />
+      )}
+      <ReturnProgressionCard plan={plan} holdActive={holdActive} />
       <section aria-labelledby="current-coaching-status" className="space-y-2">
         <h2
           id="current-coaching-status"
@@ -262,12 +269,19 @@ export default function TrainingPlan() {
         <TrainingPlanExtras plan={plan} />
       </section>
       {!isDraft && (
-        <AthletePlanAdjustmentReview
-          reflectionWorkoutId={reflectionWorkoutId}
-          athleteId={athlete.id}
-          disabled={Boolean(commitBlockReason) || injury.level !== "none"}
-          onApplied={load}
-        />
+        <>
+          <AdaptiveProposalReview
+            athleteId={athlete.id}
+            disabled={Boolean(commitBlockReason) || injury.level !== "none"}
+            onApplied={load}
+          />
+          <AthletePlanAdjustmentReview
+            reflectionWorkoutId={reflectionWorkoutId}
+            athleteId={athlete.id}
+            disabled={Boolean(commitBlockReason) || injury.level !== "none"}
+            onApplied={load}
+          />
+        </>
       )}
       <div><HelpLink section="plans" label="How training plans work" /></div>
     </div>

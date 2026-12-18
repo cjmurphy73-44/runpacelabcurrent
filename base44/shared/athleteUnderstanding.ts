@@ -1,3 +1,4 @@
+import { performanceResponseEvidence } from './performanceResponseEvidence.ts';
 import { matchedIntensityRecovery } from './matchedIntensityRecovery.ts';
 import { trainingRecoveryAssociation } from './trainingRecoveryAssociation.ts';
 import { getOwnedAthlete, isRecordId } from './ownership.ts';
@@ -20,12 +21,17 @@ import { resolveAthleteIntelligenceOwner } from './resolveAthleteIntelligenceOwn
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
 const MAX_WORKOUT_ROWS = 2000;
 const MAX_RECOVERY_ROWS = 1000;
-const HEALTH_FIELDS = ['date', 'hrv', 'resting_hr', 'sleep_duration_hours'];
+// Recovery rows also carry the calculated load state and readiness score, so the
+// adaptation engine can read one owner-scoped source instead of a second query.
+const HEALTH_FIELDS = [
+  'date', 'hrv', 'resting_hr', 'sleep_duration_hours', 'readiness_score',
+  'calculated_ctl', 'calculated_atl', 'calculated_tsb',
+];
 const WORKOUT_FIELDS = [
   'id', 'athlete_id', 'date', 'sport', 'duration_seconds', 'duration_minutes',
   'distance_km', 'avg_hr', 'avg_power', 'session_trimp', 'session_tss',
   'load_source', 'load_coverage_pct', 'source_provider', 'provider_activity_id',
-  'original_recording_sha256', 'source_format',
+  'original_recording_sha256', 'source_format', 'training_plan_session_id',
 ];
 
 function reply(payload: unknown, status = 200) {
@@ -106,6 +112,7 @@ export function buildCombinedAthleteUnderstanding(
     recovery_patterns: recoveryPatternEvidence(recovery, referenceDate),
     training_recovery_association: trainingRecoveryAssociation(workouts, recovery, referenceDate),
     matched_intensity_recovery: matchedIntensityRecovery(workouts, recovery, referenceDate),
+    performance_response: performanceResponseEvidence(workouts, recovery, referenceDate),
     science_evidence_gate: scienceEvidenceGate(provenance, longitudinal, runningEvidence),
     privacy: { journal_included: false, coach_access_to_journal: false },
     limits: [

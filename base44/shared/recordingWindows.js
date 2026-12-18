@@ -32,6 +32,51 @@ export function summarizeRecordingCoverage(session) {
   };
 }
 
+// Sensor-channel coverage is measured independently from elapsed recording coverage.
+// A channel is credited only when the later sample in an adjacent <=5s interval
+// contains a plausible direct sensor value. No interpolation across gaps; zero watts
+// is a valid recorded power sample (coasting), not missing data.
+export function summarizeSensorCoverage(stream, durationSeconds) {
+  const duration = Number(durationSeconds);
+  if (!Array.isArray(stream) || stream.length < 2 || !Number.isFinite(duration) || duration <= 0) return null;
+  const covered = { heart_rate: 0, power: 0, speed: 0, distance: 0, cadence: 0 };
+  let previous = -Infinity;
+  let previousPoint = null;
+  for (const point of stream) {
+    const time = point?.time;
+    if (!Number.isFinite(time) || time < 0 || time <= previous) return null;
+    if (previousPoint) {
+      const dt = time - previous;
+      if (dt <= 5) {
+        const hr = point.heart_rate;
+        if (Number.isFinite(hr) && hr >= 30 && hr <= 250) covered.heart_rate += dt;
+        const power = point.power;
+        if (Number.isFinite(power) && power >= 0 && power <= 2500) covered.power += dt;
+        const speed = point.speed;
+        if (Number.isFinite(speed) && speed >= 0 && speed <= 35) covered.speed += dt;
+        const cadence = point.cadence;
+        if (Number.isFinite(cadence) && cadence >= 0 && cadence <= 300) covered.cadence += dt;
+        const d0 = previousPoint.distance, d1 = point.distance;
+        if (Number.isFinite(d0) && Number.isFinite(d1) && d1 >= d0 && d1 - d0 <= dt * 35) {
+          covered.distance += dt;
+        }
+      }
+    }
+    previous = time;
+    previousPoint = point;
+  }
+  const pct = (seconds) => Math.round(Math.min(100, seconds / duration * 100) * 10) / 10;
+  return {
+    duration_seconds: duration,
+    sample_count: stream.length,
+    heart_rate_pct: pct(covered.heart_rate),
+    power_pct: pct(covered.power),
+    speed_pct: pct(covered.speed),
+    distance_pct: pct(covered.distance),
+    cadence_pct: pct(covered.cadence),
+  };
+}
+
 // Read-only fixed-duration windows, not device-defined laps. Never invent
 // samples or interpolate across long recording gaps. Distance is cumulative
 // metres in the persisted FIT/TCX stream, not kilometres.

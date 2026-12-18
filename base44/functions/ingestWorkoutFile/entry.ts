@@ -14,6 +14,7 @@ import { isWorkoutSport } from '../../shared/workoutSports.ts';
 import { inlineWorkoutStream } from '../../shared/streamValidity.ts';
 import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
 import { archiveLongImportedRecording } from '../../shared/importedRecordingArchive.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 
 Deno.serve(async (req) => {
   const base44 = createClientFromRequest(req);
@@ -255,7 +256,11 @@ Deno.serve(async (req) => {
       if (masterLaps.length > 0) update.laps = masterLaps;
 
       // Invalidate the old inline cache when the reconciled stream no longer fits.
-      if (masterStream.length > 0) Object.assign(update, { streams: inlineWorkoutStream(masterStream) ?? [] });
+      if (masterStream.length > 0) {
+        Object.assign(update, { streams: inlineWorkoutStream(masterStream) ?? [] });
+        const sensorCoverage = summarizeSensorCoverage(masterStream, match.duration_seconds || match.duration_minutes * 60);
+        if (sensorCoverage) update.power_coverage_pct = sensorCoverage.power_pct;
+      }
 
       // Backfill only previously-null summary metrics from the reconciled stream — never
       // overwrite values the athlete already has, and never touch session_trimp/session_tss.
@@ -384,6 +389,7 @@ Deno.serve(async (req) => {
       session_tss: sessionTss,
       load_source: loadSource,
       load_coverage_pct: loadCoverage,
+      ...(summarizeSensorCoverage(stream, parsed.duration_seconds || Math.round(durationMinutes * 60)) ? { power_coverage_pct: summarizeSensorCoverage(stream, parsed.duration_seconds || Math.round(durationMinutes * 60)).power_pct } : {}),
       efficiency_factor: efficiency_factor ?? undefined,
       aerobic_decoupling: aerobic_decoupling ?? undefined,
       zone_seconds: zoneResult.zone_seconds,

@@ -11,6 +11,7 @@ import { recomputeCTLATLTSB } from '../../shared/ctlRecalc.ts';
 import { automaticWorkoutInsightsEnabled, runPostWorkoutEvaluation } from '../../shared/postWorkoutAI.ts';
 import { archiveLongImportedRecording } from '../../shared/importedRecordingArchive.ts';
 import { MAX_STREAM_SAMPLES } from '../../shared/streamValidity.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 import { isCompleteCorosFit } from '../../shared/corosRecordingArchive.ts';
 import { resolveSessionLoad } from '../../shared/loadModel.ts';
 import { readBoundedProviderFit } from '../../shared/providerFitDownload.ts';
@@ -162,7 +163,7 @@ Deno.serve(async (req) => {
       avgHr: summary.avg_hr, restHr, maxHr, sex: athlete.sex,
     });
     const storedStream = fitStream.length > 0 && fitStream.length <= 3600
-      ? fitStream.map((p) => ({ time: p.time, heart_rate: p.heart_rate, altitude: p.altitude, distance: p.distance, cadence: p.cadence, speed: p.speed }))
+      ? fitStream.map((p) => ({ time: p.time, heart_rate: p.heart_rate, altitude: p.altitude, distance: p.distance, cadence: p.cadence, speed: p.speed, power: p.power }))
       : undefined;
 
     const session = await base44.asServiceRole.entities.WorkoutSession.create({
@@ -181,6 +182,7 @@ Deno.serve(async (req) => {
       session_trimp: sessionLoad.session_trimp,
       load_source: sessionLoad.load_source,
       load_coverage_pct: sessionLoad.load_coverage_pct,
+      ...(summarizeSensorCoverage(fitStream, Math.round(durationMinutes * 60)) ? { power_coverage_pct: summarizeSensorCoverage(fitStream, Math.round(durationMinutes * 60)).power_pct } : {}),
       zone_seconds: zoneResult.zone_seconds,
       zone_method: zoneResult.zone_method,
       zone_bounds_bpm: zoneResult.zone_bounds_bpm,

@@ -20,11 +20,48 @@ const EVAL_SCHEMA = {
   type: 'object',
   properties: {
     intensity: { type: 'string', enum: ['easy', 'moderate', 'hard', 'very_hard'] },
+    verdict: { type: 'string' },
     feedback: { type: 'string' },
+    went_well: { type: 'array', items: { type: 'string' } },
+    attention: { type: 'array', items: { type: 'string' } },
+    next_steps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          action: { type: 'string' },
+          basis: { type: 'string' },
+          kind: { type: 'string', enum: ['observation', 'inference'] },
+        },
+        required: ['action', 'basis'],
+      },
+    },
     highlights: { type: 'array', items: { type: 'string' } },
   },
   required: ['intensity', 'feedback'],
 };
+
+// Bounded, trimmed strings only. Anything the model did not supply is omitted
+// rather than stored as an empty or invented field.
+const cleanStrings = (value: unknown, max: number): string[] => Array.isArray(value)
+  ? value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      .map((item) => item.trim().slice(0, 400)).slice(0, max)
+  : [];
+
+const cleanSteps = (value: unknown) => Array.isArray(value)
+  ? value.map((step: any) => {
+      const action = typeof step?.action === 'string' && step.action.trim()
+        ? step.action.trim().slice(0, 240) : null;
+      if (!action) return null;
+      const basis = typeof step?.basis === 'string' && step.basis.trim()
+        ? step.basis.trim().slice(0, 240) : null;
+      return {
+        action,
+        ...(basis ? { basis } : {}),
+        ...(step?.kind === 'observation' || step?.kind === 'inference' ? { kind: step.kind } : {}),
+      };
+    }).filter(Boolean).slice(0, 2)
+  : [];
 
 function buildPrompt(workout: any, stateSummary: any) {
   const { athlete_id: _athleteId, ...trainingState } = stateSummary ?? {};
@@ -53,9 +90,14 @@ function buildPrompt(workout: any, stateSummary: any) {
       Measurement rules: A provider summary is not a recorded HR-zone distribution. Cycling power-only files cannot establish HR intensity. A stored original-file SHA or provider ID does not prove archival readback. Do not invent heart-rate zones, exact physiological effects, race readiness, or training prescriptions where verified evidence is missing.
       ${stateBlock}
       Provide a JSON object with:
-      - "intensity": one of "easy" | "moderate" | "hard" | "very_hard". This is a tentative session-description category, not verified physiological intensity; when measurements cannot support intensity, say so explicitly in feedback.
-      - "feedback": 2-3 concise evidence-bound observations and what data to verify next; no automatic coaching prescription or diagnosis.
-      - "highlights": array of 2-4 short bullet strings of the key insights.`;
+      - "intensity": one of "easy" | "moderate" | "hard" | "very_hard". This is a tentative session-description category, not verified physiological intensity; when measurements cannot support intensity, say so explicitly in the verdict.
+      - "verdict": one or two sentences on what this session shows, resting only on the measurements above and the deterministic training state.
+      - "feedback": 2-3 concise evidence-bound observations.
+      - "went_well": up to 3 short strings, each naming the recorded measurement it rests on.
+      - "attention": up to 3 short strings for what is uncertain or worth watching. When the data a claim would need is missing, say what is missing instead of filling it in.
+      - "next_steps": 1-2 proportionate, actionable training steps. Each step needs "action", "basis" naming the specific session measurement or training-state field it follows from, and "kind": "observation" when it follows directly from a recorded value or "inference" when it is a judgement drawn from that evidence.
+      - "highlights": array of 2-4 short bullet strings of the key insights.
+      Coaching boundaries: no medical diagnosis, no injury prediction or injury claim, no medication or recovery-time medical advice, and no promised outcomes. A recommendation must be proportionate to this session and to the athlete's current training state, and must state when the evidence behind it is thin.`;
 }
 
 async function invokeWithRetry(
@@ -134,9 +176,18 @@ async function evaluateWorkout(base44: any, workout_id: string, athlete_id: stri
   let data: any;
   try {
     const aiEvaluation: any = await invokeWithRetry(base44, workout, stateSummary);
+    const verdict = typeof aiEvaluation.verdict === 'string' && aiEvaluation.verdict.trim()
+      ? aiEvaluation.verdict.trim().slice(0, 600) : null;
+    const wentWell = cleanStrings(aiEvaluation.went_well, 4);
+    const attention = cleanStrings(aiEvaluation.attention, 4);
+    const nextSteps = cleanSteps(aiEvaluation.next_steps);
     data = {
       feedback: aiEvaluation.feedback.trim(),
       status: 'complete',
+      ...(verdict ? { verdict } : {}),
+      ...(wentWell.length ? { went_well: wentWell } : {}),
+      ...(attention.length ? { attention } : {}),
+      ...(nextSteps.length ? { next_steps: nextSteps } : {}),
       // Unknown HR quality is not evidence of physiological intensity.
       // Do not silently assign a moderate intensity on missing coverage.
       ...(workout.load_source === 'stream' &&

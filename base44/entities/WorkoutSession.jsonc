@@ -141,6 +141,12 @@
       "maximum": 100,
       "description": "Percentage of the session's duration that carried heart-rate samples when the load was integrated from a stream. 0 when the load is a summary estimate."
     },
+    "power_coverage_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Percentage of session duration covered by directly recorded, plausible power samples in adjacent intervals no longer than five seconds. Zero watts is a valid sample. Missing values mean unknown, never inferred from average power."
+    },
     "efficiency_factor": {
       "type": "number",
       "minimum": 0,

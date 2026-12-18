@@ -18,6 +18,7 @@ import { reportError } from '../../shared/errorReport.ts';
 import { claimRateLimit } from '../../shared/rateLimit.ts';
 import { constantTimeEqual } from '../../shared/crypto.ts';
 import { fetchStravaStream, stravaStreamTelemetry } from '../../shared/stravaStreams.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 
 function randomKey() {
   const bytes = new Uint8Array(24);
@@ -321,6 +322,7 @@ async function handleStravaEvent(base44, body) {
     session_trimp: measured ? measured.load.session_trimp : avgHr ? calcTrimp(durationMinutes, avgHr, restHr, maxHr, athlete.sex) : 0,
     load_source: measured ? 'stream' : avgHr ? 'summary' : 'none',
     load_coverage_pct: measured ? measured.load.load_coverage_pct : 0,
+    ...(stravaStream && summarizeSensorCoverage(stravaStream, Math.round(durationMinutes * 60)) ? { power_coverage_pct: summarizeSensorCoverage(stravaStream, Math.round(durationMinutes * 60)).power_pct } : {}),
     zone_seconds: stravaZones.zone_seconds, zone_method: stravaZones.zone_method, zone_bounds_bpm: stravaZones.zone_bounds_bpm,
     streams: measured?.streams,
     temperature_c: positiveOrNull(act.average_temp) ?? undefined,

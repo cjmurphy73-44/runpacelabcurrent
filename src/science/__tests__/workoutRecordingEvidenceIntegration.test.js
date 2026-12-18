@@ -35,6 +35,23 @@ describe("recording science across HR/power channels and originals",()=>{
    originalVerified:false,
   });
  });
+ it("surfaces ingestion-reported cycling power coverage without claiming archive readback",()=>{
+  const s={sport:"cycling",duration_seconds:3600,avg_power:220,power_coverage_pct:94.5};
+  const state=describeWorkoutRecording(s);
+  expect(state).toMatchObject({
+   state:"summary_only",label:"Summary with power-channel coverage metadata",powerCoverage:95,powerCoverageSource:"ingestion_metadata",
+   originalVerified:false,hrZonesEligible:false,
+  });
+  expect(state.notes.join(" ")).toMatch(/ingestion-reported power-channel coverage: 95%/i);
+  expect(state.notes.join(" ")).toMatch(/archive readback is a separate check/);
+ });
+ it("does not infer power coverage from average watts or invalid metadata",()=>{
+  const s={sport:"cycling",duration_seconds:3600,avg_power:220,power_coverage_pct:120};
+  const state=describeWorkoutRecording(s);
+  expect(state.powerCoverage).toBeNull();
+  expect(state.powerCoverageSource).toBe("unknown");
+  expect(state.notes.join(" ")).toMatch(/average watts alone do not prove/i);
+ });
  it("allows HR zones from near-complete genuine HR samples with valid athlete zone anchors",()=>{
   const s=session(samples());
   expect(hasVerifiedHrCoverage(s)).toBe(true);

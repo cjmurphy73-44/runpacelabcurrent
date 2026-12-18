@@ -2,12 +2,16 @@ import React, { useEffect, useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQueryClient } from "@tanstack/react-query";
 import { summarizeProviderSyncResult } from "@/lib/providerSyncResult";
+import { deviceConnectionState } from "@/lib/deviceConnectionState";
+import { localCalendarDate } from "@/lib/localCalendarDate";
+import CorosRecoverySignals from "@/components/settings/CorosRecoverySignals";
 import { Button } from "@/components/ui/button";
-import { Loader2, Link2, CheckCircle2, RefreshCw, Unlink } from "lucide-react";
+import { Loader2, Link2, CheckCircle2, RefreshCw, Unlink, Activity } from "lucide-react";
 
 export default function CorosIntegration({ athleteId }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState(null);
+  const [statusUnknown, setStatusUnknown] = useState(false);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -15,13 +19,18 @@ export default function CorosIntegration({ athleteId }) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [error, setError] = useState(null);
   const [info, setInfo] = useState(null);
+  const [signals, setSignals] = useState([]);
+  const [diagnosing, setDiagnosing] = useState(false);
 
   const loadStatus = useCallback(async () => {
     try {
       const res = await base44.functions.invoke("corosSync", { action: "status" });
       setStatus(res.data || res);
-    } catch (e) {
-      setError(e?.response?.data?.error || "Could not check COROS connection.");
+      setStatusUnknown(false);
+    } catch {
+      // A failed check is not a disconnection. Reporting "Not connected" here was
+      // what made a broken deploy and an empty account look identical.
+      setStatusUnknown(true);
     }
     setLoading(false);
   }, []);
@@ -86,11 +95,15 @@ export default function CorosIntegration({ athleteId }) {
   };
 
   const syncRecovery = async () => {
-    setSyncingRecovery(true); setError(null); setInfo(null);
+    setSyncingRecovery(true); setError(null); setInfo(null); setSignals([]);
     try {
-      const res = await base44.functions.invoke("corosSync", { action: "sync_recovery" });
+      const res = await base44.functions.invoke("corosSync", {
+        action: "sync_recovery",
+        today: localCalendarDate(),
+      });
       const data = res.data || res;
       const outcome = summarizeProviderSyncResult(data, "COROS", "sync_recovery");
+      setSignals(Array.isArray(data?.signals) ? data.signals : []);
       if (outcome.recovery) {
         await Promise.allSettled([
           queryClient.invalidateQueries({ queryKey: ["athlete-understanding-readonly-v5"] }),
@@ -101,9 +114,32 @@ export default function CorosIntegration({ athleteId }) {
       else setInfo(`Imported ${outcome.recovery} recovery day(s) from COROS.`);
       loadStatus();
     } catch (e) {
+      setSignals(Array.isArray(e?.response?.data?.signals) ? e.response.data.signals : []);
       setError(e?.response?.data?.error || "Recovery sync failed.");
     }
     setSyncingRecovery(false);
+  };
+
+  // Real-account acceptance: asks COROS directly which recovery tools it offers and what
+  // each one currently returns, so a provider format change is visible rather than silent.
+  const diagnoseRecovery = async () => {
+    setDiagnosing(true); setError(null); setInfo(null); setSignals([]);
+    try {
+      const res = await base44.functions.invoke("corosSync", {
+        action: "diagnose_recovery",
+        today: localCalendarDate(),
+      });
+      const data = res.data || res;
+      if (data?.error) throw new Error(data.error);
+      setSignals(Array.isArray(data?.signals) ? data.signals : []);
+      const toolCount = Array.isArray(data?.candidates_present) ? data.candidates_present.length : 0;
+      setInfo(
+        `COROS offers ${toolCount} recovery tool(s). ${data?.dates_found ?? 0} day(s) of data in the last ${data?.window?.days ?? 0} days.`,
+      );
+    } catch (e) {
+      setError(e?.response?.data?.error || e?.message || "Could not check COROS recovery signals.");
+    }
+    setDiagnosing(false);
   };
 
   const disconnect = async () => {
@@ -120,6 +156,7 @@ export default function CorosIntegration({ athleteId }) {
 
   const connected = status?.connected;
   const needsReconnect = status?.needs_reconnect;
+  const deviceState = deviceConnectionState({ status, failed: statusUnknown, checking: loading });
 
   return (
     <div className="space-y-2">
@@ -137,17 +174,7 @@ export default function CorosIntegration({ athleteId }) {
                 </span>
               )}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {loading
-                ? "Checking…"
-                : connected
-                  ? status?.last_sync_at
-                    ? `Last sync ${new Date(status.last_sync_at).toLocaleString()}`
-                    : "Connected, use Sync historical to pull activities"
-                  : needsReconnect
-                    ? "Authorization expired, reconnect to resume syncing"
-                    : "Not connected"}
-            </p>
+            <p className="text-xs text-muted-foreground">{deviceState.sentence}</p>
             {needsReconnect && (
               <p className="text-xs text-destructive mt-0.5">Your COROS login expired. Your imported workouts are safe.</p>
             )}
@@ -170,6 +197,10 @@ export default function CorosIntegration({ athleteId }) {
                   {syncingRecovery ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RefreshCw className="w-4 h-4 mr-2" />}
                   Sync recovery
                 </Button>
+                <Button variant="ghost" size="sm" onClick={diagnoseRecovery} disabled={diagnosing} className="w-full justify-center min-h-[44px]">
+                  {diagnosing ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Activity className="w-4 h-4 mr-2" />}
+                  Check recovery signals
+                </Button>
               </div>
               <Button variant="ghost" size="sm" onClick={disconnect} disabled={disconnecting} className="w-full sm:w-auto justify-center min-h-[44px]">
                 {disconnecting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Unlink className="w-4 h-4 mr-2" />}
@@ -186,6 +217,7 @@ export default function CorosIntegration({ athleteId }) {
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
       {info && <p role="status" className="text-sm text-primary">{info}</p>}
+      <CorosRecoverySignals signals={signals} />
       <div className="space-y-1">
         <p className="text-xs text-muted-foreground">
           <span className="font-medium text-foreground">Heads up:</span> COROS's authorization window is short

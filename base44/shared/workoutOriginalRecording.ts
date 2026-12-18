@@ -193,10 +193,11 @@ async function attachRecording(base44, archive, scope, athlete, workout, file) {
     if (!canonical || await hashRecording(canonical) !== sha256) return error('A different original is already attached.', 409);
   }
 
-  const { coverage, zones, measuredLoad } = measureWorkoutRecording(current, athlete, decoded);
+  const { coverage, sensorCoverage, zones, measuredLoad } = measureWorkoutRecording(current, athlete, decoded);
   const { avg_hr, max_hr, avg_power, avg_cadence } = decoded.summary;
   const projection = {
     id: current.id, source_format: decoded.format, original_recording_sha256: sha256,
+    ...(sensorCoverage ? { power_coverage_pct: sensorCoverage.power_pct } : {}),
     ...(avg_hr ? { avg_hr } : {}),
     ...(max_hr ? { max_hr } : {}),
     ...(avg_power > 0 && avg_power <= 2500 ? { avg_power } : {}),

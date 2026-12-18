@@ -71,12 +71,11 @@ export default function ReadinessScoreCard() {
         {deviceScore!==null && <div className="border-t pt-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1">
             {providerSource && <RecoverySourceBadge source={providerSource}/>}
-            Device-reported readiness: {deviceScore}.
+            Device-reported readiness: {deviceScore}. Different models are not directly comparable.
           </span>
-          <p className="mt-1">Different models are not directly comparable.</p>
         </div>}
         <p className="text-xs text-muted-foreground">
-          This is an estimate from recorded recovery signals, not a diagnosis of fatigue, injury risk, fitness, or clearance to train. It does not automatically change your plan.
+          An estimate from recorded recovery signals, not a diagnosis of fatigue, injury risk, fitness, or clearance to train. It does not automatically change your plan.
         </p>
       </>}
     </CardContent>

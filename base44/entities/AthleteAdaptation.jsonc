@@ -1,0 +1,554 @@
+{
+  "name": "AthleteAdaptation",
+  "type": "object",
+  "description": "Rolling multi-week adaptation assessment for one athlete. Written by the athleteAdaptation backend function from recorded sessions, daily metrics, plan sessions and stored weekly syntheses. Deterministic only: every value is computed by base44/shared/athleteAdaptation.ts, and each statement carries its provenance (measured, calculated or inference). One record per athlete per assessment day; a repeat request reuses the stored record unless the athlete asks for a rebuild.",
+  "properties": {
+    "athlete_id": {
+      "type": "string",
+      "description": "References AthleteProfile.id"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date",
+      "description": "Athlete-local date the assessment was computed for"
+    },
+    "window_start": {
+      "type": "string",
+      "format": "date",
+      "description": "First Monday of the twelve-week assessment window"
+    },
+    "window_end": {
+      "type": "string",
+      "format": "date",
+      "description": "Last day of the current (partial) week"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "insufficient"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ],
+      "default": "complete",
+      "description": "insufficient when fewer than four completed weeks hold recorded training"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "progressing",
+        "maintaining",
+        "detraining",
+        "uncertain"
+      ],
+      "enumColors": [
+        "green",
+        "blue",
+        "red",
+        "gray"
+      ],
+      "description": "Direction claimed from the recorded evidence. The only inference in the record."
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "moderate",
+        "low"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "gray"
+      ],
+      "default": "low",
+      "description": "How much recorded evidence supports the claimed direction"
+    },
+    "headline": {
+      "type": "string",
+      "description": "One-sentence verdict for the multi-week block"
+    },
+    "summary": {
+      "type": "string",
+      "description": "Two or three sentences connecting the direction to what it rests on"
+    },
+    "explanation": {
+      "type": "string",
+      "description": "The classification explanation, naming the fields that produced it"
+    },
+    "classification_basis": {
+      "type": "array",
+      "description": "Block field paths the classification rests on",
+      "items": {
+        "type": "string"
+      }
+    },
+    "what_would_change_it": {
+      "type": "array",
+      "description": "The evidence that would change the reading",
+      "items": {
+        "type": "string"
+      }
+    },
+    "signals": {
+      "type": "array",
+      "description": "The four headline signals shown with the verdict",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "trend": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "calculated",
+              "inference"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "working": {
+      "type": "array",
+      "description": "What the recorded data supports, each naming its field and provenance",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "calculated",
+              "inference"
+            ]
+          }
+        },
+        "required": [
+          "text",
+          "basis"
+        ]
+      }
+    },
+    "not_working": {
+      "type": "array",
+      "description": "What is not responding or is uncertain, each naming its field and provenance",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "calculated",
+              "inference"
+            ]
+          }
+        },
+        "required": [
+          "text",
+          "basis"
+        ]
+      }
+    },
+    "evidence_gaps": {
+      "type": "array",
+      "description": "Data the window did not contain, stated plainly rather than filled in",
+      "items": {
+        "type": "string"
+      }
+    },
+    "weekly_history": {
+      "type": "array",
+      "description": "Stored weekly syntheses this assessment connected, newest first",
+      "items": {
+        "type": "object",
+        "properties": {
+          "week_start": {
+            "type": "string",
+            "format": "date"
+          },
+          "status": {
+            "type": "string"
+          },
+          "headline": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "consistency": {
+      "type": "object",
+      "description": "Recorded training frequency and its trend",
+      "properties": {
+        "sufficient": {
+          "type": "boolean"
+        },
+        "complete_weeks": {
+          "type": "number"
+        },
+        "complete_weeks_with_training": {
+          "type": "number"
+        },
+        "recent_sessions_per_week": {
+          "type": "number"
+        },
+        "prior_sessions_per_week": {
+          "type": "number"
+        },
+        "trend": {
+          "type": "string"
+        },
+        "longest_gap_days": {
+          "type": "number"
+        }
+      }
+    },
+    "adherence": {
+      "type": "object",
+      "description": "Completion against the prescribed plan",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "completion_pct": {
+          "type": "number"
+        },
+        "prior_completion_pct": {
+          "type": "number"
+        },
+        "trend": {
+          "type": "string"
+        },
+        "skipped": {
+          "type": "number"
+        },
+        "partial": {
+          "type": "number"
+        },
+        "modified": {
+          "type": "number"
+        },
+        "excess": {
+          "type": "number"
+        },
+        "has_active_plan": {
+          "type": "boolean"
+        }
+      }
+    },
+    "load_state": {
+      "type": "object",
+      "description": "Modelled load and fatigue state. Calculated, never a measurement of fitness.",
+      "properties": {
+        "ctl": {
+          "type": "number"
+        },
+        "atl": {
+          "type": "number"
+        },
+        "tsb": {
+          "type": "number"
+        },
+        "atl_ctl_ratio": {
+          "type": "number"
+        },
+        "ramp_pct_per_week": {
+          "type": "number"
+        },
+        "delta_pct": {
+          "type": "number"
+        },
+        "monotony": {
+          "type": "number"
+        },
+        "strain": {
+          "type": "number"
+        },
+        "progression_risk": {
+          "type": "string"
+        },
+        "form_state": {
+          "type": "string"
+        }
+      }
+    },
+    "performance": {
+      "type": "object",
+      "description": "Measured performance response from stream-verified sessions",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sport": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "ef_delta_pct": {
+          "type": "number"
+        },
+        "sessions_recent": {
+          "type": "number"
+        },
+        "sessions_prior": {
+          "type": "number"
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "description": "Recorded recovery against training demand",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "pace": {
+          "type": "string"
+        },
+        "readiness_recent": {
+          "type": "number"
+        },
+        "readiness_prior": {
+          "type": "number"
+        },
+        "readiness_delta": {
+          "type": "number"
+        },
+        "hrv_delta_pct": {
+          "type": "number"
+        },
+        "days_recent": {
+          "type": "number"
+        }
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "description": "The bounded adjustment the evidence supports, or an explicit no-change decision",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "warranted": {
+          "type": "boolean"
+        },
+        "headline": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "string"
+        },
+        "no_change_reason": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "provenance": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "trade_offs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proposals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "sport": {
+                "type": "string"
+              },
+              "change_kind": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "expected_benefit": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "string"
+              },
+              "original": {
+                "type": "object",
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  },
+                  "sport": {
+                    "type": "string"
+                  },
+                  "duration_minutes": {
+                    "type": "number"
+                  },
+                  "intensity_zone": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                }
+              },
+              "proposed": {
+                "type": "object",
+                "properties": {
+                  "duration_minutes": {
+                    "type": "number"
+                  },
+                  "intensity_zone": {
+                    "type": "string"
+                  }
+                }
+              },
+              "trade_offs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "limitations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "proposal_json": {
+      "type": "string",
+      "description": "The full proposal object serialized, retained so nested evidence survives any schema normalisation"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "deterministic",
+        "llm_screened"
+      ],
+      "enumColors": [
+        "blue",
+        "purple"
+      ],
+      "default": "deterministic",
+      "description": "Deterministic in every case today; the field exists so a future screened narrative cannot be confused with computed values"
+    },
+    "weeks_with_synthesis": {
+      "type": "number",
+      "description": "How many stored weekly syntheses this assessment connected"
+    },
+    "evidence_json": {
+      "type": "string",
+      "description": "Snapshot of the computed adaptation block, retained for audit"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Optional freeform description (up to 1000 characters) that makes this record text-searchable for AI-assisted discovery."
+    }
+  },
+  "required": [
+    "athlete_id",
+    "as_of"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "$or": [
+        {
+          "data.athlete_id": "{{user.data.verified_athlete_profile_id}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

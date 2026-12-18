@@ -23,7 +23,7 @@ export default function WorkoutComparableHistory({workout,accountId,readOnly=fal
    <div>
     <h2 id="comparable-history-title" className="font-heading text-base font-semibold">Similar-effort history</h2>
     <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-     Historical observations at similar average heart rate and session duration, when recordings are sufficiently complete.
+     Compares your own sessions from the last 8 weeks at similar average heart rate and duration. Each window needs at least three independent days with verified heart-rate coverage of 80% or more, so small samples never produce a trend.
     </p>
    </div>
    {!supported?<p className="text-sm text-muted-foreground">A validated cross-session comparison is not yet available for this sport. Your session metrics remain available above.</p>:

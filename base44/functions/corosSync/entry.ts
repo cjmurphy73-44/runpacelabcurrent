@@ -25,6 +25,9 @@ import {
   corosAccessToken, fetchWithTimeout, mcpPost, mcpToolCall,
   downloadCorosFit, queryCorosRecords,
 } from '../../shared/corosMcp.ts';
+import { pullCorosRecovery, recoveryWindow, listCorosToolNames, mcpText } from '../../shared/corosRecovery.ts';
+import { resolveReportDate } from '../../shared/weeklySynthesis.ts';
+import { summarizeSensorCoverage } from '../../shared/recordingWindows.js';
 
 // COROS MCP (Model Context Protocol) — OAuth 2.1 self-service integration.
 // No COROS developer-portal application or approval required. Endpoints were
@@ -383,6 +386,7 @@ async function handleWebhook(req, base44) {
     session_trimp: sessionLoad.session_trimp,
     load_source: sessionLoad.load_source,
     load_coverage_pct: sessionLoad.load_coverage_pct,
+    ...(fitParsed && summarizeSensorCoverage(fitParsed.stream, Math.round(durationMinutes * 60)) ? { power_coverage_pct: summarizeSensorCoverage(fitParsed.stream, Math.round(durationMinutes * 60)).power_pct } : {}),
     zone_seconds: zoneResult.zone_seconds,
     zone_method: zoneResult.zone_method,
     zone_bounds_bpm: zoneResult.zone_bounds_bpm,
@@ -799,121 +803,48 @@ async function handleSyncHistorical(base44) {
   }
 }
 
-// COROS MCP returns recovery data as formatted text reports across several tools. Each
-// parser below returns a Map<dateString, partial values>; the caller merges them by date.
-function parseCorosSleepHrvText(text: string): Map<string, number> {
-  const out = new Map<string, number>();
-  if (!text) return out;
-  const re = /(\d{4}-\d{2}-\d{2}):\s*\n\s*HRV Avg:\s*(\d+)\s*ms/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) out.set(m[1], Number(m[2]));
-  return out;
-}
+// Service-role core: pulls a bounded window of recovery signals for one athlete. Shared by
+// the user-scoped on-demand sync, the scheduled sync_all loop and the diagnostic action.
+// Parsing and tool negotiation live in base44/shared/corosRecovery.ts. Every signal reports
+// its own status, so a failing sleep pull never blocks HRV or resting heart rate, and a
+// signal the provider does not send is reported as empty rather than as a missing value.
+async function syncRecoveryFor(
+  athlete: any,
+  accessToken: string,
+  base44: any,
+  opts: { today?: string; days?: number } = {},
+): Promise<{
+  imported: number; errors: number; dates_found: number; toolErrors: string[];
+  signals: any[]; window: { start: string; end: string; days: number }; report_date_basis: string;
+}> {
+  const resolved = resolveReportDate(opts.today);
+  const today = resolved.date;
+  const window = recoveryWindow(today, opts.days ?? 30);
 
-function parseCorosRestingHrText(text: string): Map<string, number> {
-  const out = new Map<string, number>();
-  if (!text) return out;
-  const re = /(\d{4}-\d{2}-\d{2}):\s*(\d+)\s*bpm/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) out.set(m[1], Number(m[2]));
-  return out;
-}
+  const pull = await pullCorosRecovery(accessToken, { today, days: window.days });
+  const toolErrors = pull.toolErrors;
 
-function parseCorosSleepDataText(text: string): Map<string, { sleep_score: number | null; sleep_duration_hours: number | null }> {
-  const out = new Map<string, { sleep_score: number | null; sleep_duration_hours: number | null }>();
-  if (!text) return out;
-  // COROS sleep overview is a text report with one block per date. The block
-  // format has changed across MCP versions, so we split on date headers and
-  // harvest score + duration with flexible labels (Main Sleep / Sleep Duration /
-  // Total Sleep / Total Sleep Time) and flexible units (Xh Ymin, Ymin, minutes-only).
-  const blocks = text.split(/(?=\d{4}-\d{2}-\d{2})/);
-  for (const block of blocks) {
-    const dateM = block.match(/^(\d{4}-\d{2}-\d{2})/);
-    if (!dateM) continue;
-    const date = dateM[1];
-    const scoreM = block.match(/Sleep Score:\s*(\d+)/i);
-    const sleepScore = scoreM ? Number(scoreM[1]) : null;
-
-    let hours: number | null = null;
-    // COROS Sleep Overview reports "Daily Sleep: Xh Ymin (incl. naps)" — the
-    // total including naps. Fall back to "Main Sleep (asleep): Xh Ymin".
-    const durMatch = block.match(/Daily Sleep:\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*min)?/i)
-      || block.match(/Main Sleep \(asleep\):\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*min)?/i)
-      || block.match(/(?:Sleep Duration|Total Sleep Time|Total Sleep|Sleep Time):\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*min)?/i);
-    if (durMatch && (durMatch[1] || durMatch[2])) {
-      const h = durMatch[1] ? Number(durMatch[1]) : 0;
-      const m = durMatch[2] ? Number(durMatch[2]) : 0;
-      hours = Math.round((h + m / 60) * 100) / 100;
-    }
-    if (sleepScore != null || hours != null) {
-      out.set(date, { sleep_score: sleepScore, sleep_duration_hours: hours });
-    }
+  if (pull.byDate.size === 0) {
+    const reasons = pull.signals
+      .filter((s) => s.status !== 'ok' && s.error)
+      .map((s) => `${s.label}: ${s.error}`);
+    // Carry the per-signal reasons out with the failure so the athlete sees which signal
+    // went wrong instead of one opaque "could not complete".
+    const failure: any = new Error(reasons.join('; ') || 'No COROS recovery data returned');
+    failure.signals = pull.signals;
+    throw failure;
   }
-  return out;
-}
-
-function parseCorosStressText(text: string): Map<string, number> {
-  const out = new Map<string, number>();
-  if (!text) return out;
-  const re = /(\d{4}-\d{2}-\d{2}):\s*\n\s*Average Stress:\s*(\d+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) out.set(m[1], Number(m[2]));
-  return out;
-}
-
-function parseCorosRecoveryStatusText(text: string): number | null {
-  if (!text) return null;
-  const m = text.match(/Recovery:\s*(\d+)\s*%/);
-  return m ? Number(m[1]) : null;
-}
-
-// Service-role core: pulls 14 days of recovery signals for one athlete. Shared by the
-// user-scoped on-demand sync and the scheduled sync_all loop.
-async function syncRecoveryFor(athlete: any, accessToken: string, base44): Promise<{ imported: number; errors: number; dates_found: number; toolErrors: string[] }> {
-  const end = new Date();
-  const start = new Date();
-  start.setDate(start.getDate() - 14);
-  const fmt = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
-  const todayKey = new Date().toISOString().slice(0, 10);
-
-  async function callTool(tool: string, args: any): Promise<string> {
-    const result = await mcpToolCall(accessToken, tool, args);
-    let text = result?.content?.[0]?.text;
-    if (typeof text === 'string') { try { text = JSON.parse(text); } catch { /* not JSON-encoded */ } }
-    return typeof text === 'string' ? text : '';
-  }
-
-  // Pull each recovery signal. Tools fail independently — a missing signal doesn't abort the sync.
-  const hrvMap = new Map<string, number>();
-  const rhrMap = new Map<string, number>();
-  const sleepMap = new Map<string, { sleep_score: number | null; sleep_duration_hours: number | null }>();
-  const stressMap = new Map<string, number>();
-  let todayRecovery: number | null = null;
-  const toolErrors: string[] = [];
-  const pulls: [string, any, (t: string) => void][] = [
-    ['querySleepHrv', { startDate: fmt(start), endDate: fmt(end), days: 14 }, (t) => parseCorosSleepHrvText(t).forEach((v, k) => hrvMap.set(k, v))],
-    ['queryRestingHeartRate', { days: 14 }, (t) => parseCorosRestingHrText(t).forEach((v, k) => rhrMap.set(k, v))],
-    ['querySleepOverview', { startDate: fmt(start), endDate: fmt(end), days: 14 }, (t) => parseCorosSleepDataText(t).forEach((v, k) => sleepMap.set(k, v))],
-    ['queryStressLevel', { days: 14 }, (t) => parseCorosStressText(t).forEach((v, k) => stressMap.set(k, v))],
-  ];
-  for (const [tool, args, ingest] of pulls) {
-    try { ingest(await callTool(tool, args)); } catch (e) { toolErrors.push(`${tool}: ${e.message}`); }
-  }
-  try { todayRecovery = parseCorosRecoveryStatusText(await callTool('queryRecoveryStatus', {})); } catch (e) { toolErrors.push(`queryRecoveryStatus: ${e.message}`); }
-
-  // Merge all signals by date.
-  const dates = new Set<string>([...hrvMap.keys(), ...rhrMap.keys(), ...sleepMap.keys(), ...stressMap.keys()]);
-  if (todayRecovery != null) dates.add(todayKey);
-  if (dates.size === 0) throw new Error(toolErrors.join('; ') || 'No COROS recovery data returned');
 
   // Preload both per-day lookups once for the whole window. Writing recovery used to make
   // two entity_list calls per day inside ingestRecovery (DailyMetrics + WebhookEvent), which
   // on its own could exceed the per-minute entity limit during a workout sync.
-  const history = await base44.asServiceRole.entities.DailyMetrics.filter({ athlete_id: athlete.id }, '-date', 30);
+  const history = await base44.asServiceRole.entities.DailyMetrics.filter(
+    { athlete_id: athlete.id }, '-date', Math.min(180, window.days + 30),
+  );
   const metricsByDate = new Map<string, any>();
   for (const d of history) if (d?.date) metricsByDate.set(d.date, d);
   const eventIds = new Set<string>();
-  const candidateIds = [...dates].map((d) => `coros:${athlete.id}:${d}:recovery`);
+  const candidateIds = [...pull.byDate.keys()].map((d) => `coros:${athlete.id}:${d}:recovery`);
   for (let i = 0; i < candidateIds.length; i += 100) {
     const seen = await base44.asServiceRole.entities.WebhookEvent.filter(
       { event_id: { $in: candidateIds.slice(i, i + 100) } },
@@ -925,23 +856,37 @@ async function syncRecoveryFor(athlete: any, accessToken: string, base44): Promi
 
   let ingested = 0;
   let errors = 0;
-  for (const date of dates) {
+  for (const [date, day] of pull.byDate) {
     const normalized = {
       date,
-      hrv: hrvMap.get(date) ?? null,
-      resting_hr: rhrMap.get(date) ?? null,
-      sleep_score: sleepMap.get(date)?.sleep_score ?? null,
-      sleep_duration_hours: sleepMap.get(date)?.sleep_duration_hours ?? null,
-      stress_score: stressMap.get(date) ?? null,
-      provider_readiness_score: date === todayKey ? todayRecovery : null,
+      hrv: day.hrv ?? null,
+      resting_hr: day.resting_hr ?? null,
+      sleep_score: day.sleep_score ?? null,
+      sleep_duration_hours: day.sleep_duration_hours ?? null,
+      stress_score: day.stress_score ?? null,
+      provider_readiness_score: day.provider_readiness_score ?? null,
     };
-    if (normalized.hrv == null && normalized.resting_hr == null && normalized.sleep_score == null && normalized.sleep_duration_hours == null && normalized.stress_score == null && normalized.provider_readiness_score == null) continue;
-    try { await ingestRecovery(base44, athlete.id, normalized, 'coros', history, { eventIds, metricsByDate }); ingested++; } catch { errors++; }
+    if (normalized.hrv == null && normalized.resting_hr == null && normalized.sleep_score == null
+      && normalized.sleep_duration_hours == null && normalized.stress_score == null
+      && normalized.provider_readiness_score == null) continue;
+    try {
+      await ingestRecovery(base44, athlete.id, normalized, 'coros', history, { eventIds, metricsByDate });
+      ingested++;
+    } catch { errors++; }
   }
-  return { imported: ingested, errors, dates_found: dates.size, toolErrors };
+
+  return {
+    imported: ingested,
+    errors,
+    dates_found: pull.byDate.size,
+    toolErrors,
+    signals: pull.signals,
+    window,
+    report_date_basis: resolved.basis,
+  };
 }
 
-async function handleSyncRecovery(base44) {
+async function handleSyncRecovery(base44, body: any = {}) {
   const user = await base44.auth.me();
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
   const athlete = await getOwnedAthlete(base44, user.id);
@@ -957,18 +902,90 @@ async function handleSyncRecovery(base44) {
     return Response.json({ error: e.message }, { status: 502 });
   }
 
+  // The athlete's own calendar date decides "today", so an overnight recovery record is
+  // never attributed to the previous UTC day. `days` widens the window for a backfill.
+  const today = typeof body.today === 'string' ? body.today : undefined;
+  const days = Number.isFinite(Number(body.days)) ? Number(body.days) : undefined;
+
   try {
-    const out = await syncRecoveryFor(athlete, accessToken, base44);
-    // Recovery must not erase the last workout sync's archive diagnostic.
-    const incomplete = out.errors > 0 || out.toolErrors.length > 0;
+    const out = await syncRecoveryFor(athlete, accessToken, base44, { today, days });
+    // A signal the provider does not offer is a documented limitation, not a failed sync.
+    const failedSignals = out.signals.filter((s: any) => s.status === 'failed');
+    const incomplete = out.errors > 0 || out.toolErrors.length > 0 || failedSignals.length > 0;
     return Response.json({
       ...out,
       success: !incomplete,
       outcome: incomplete ? 'partial' : 'completed',
+      failed_signals: failedSignals.map((s: any) => s.label),
     });
-  } catch (e) {
-    return Response.json({ error: 'COROS recovery sync could not complete.' }, { status: 502 });
+  } catch (e: any) {
+    return Response.json({
+      error: 'COROS recovery sync could not complete.',
+      signals: Array.isArray(e?.signals) ? e.signals : [],
+    }, { status: 502 });
   }
+}
+
+// Diagnostic: run every candidate recovery tool against the live account and return the raw
+// text (bounded) beside the parsed result. This is what makes real-account acceptance
+// possible: a provider format change shows up as raw text, not as a silently empty field.
+async function handleDiagnoseRecovery(base44, body: any = {}) {
+  const user = await base44.auth.me();
+  if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const athlete = await getOwnedAthlete(base44, user.id);
+  if (!athlete) return Response.json({ error: 'No athlete profile found' }, { status: 404 });
+  const conns = await base44.asServiceRole.entities.CorosConnection.filter({ athlete_id: athlete.id });
+  const conn = conns[0];
+  if (!conn || !conn.access_token) return Response.json({ error: 'COROS account not connected' }, { status: 409 });
+
+  let accessToken;
+  try { accessToken = await refreshIfNeeded(conn, base44); }
+  catch (e) { return Response.json({ error: e.message }, { status: 502 }); }
+
+  const resolved = resolveReportDate(body.today);
+  const window = recoveryWindow(resolved.date, body.days ?? 14);
+  let tools: string[] | null = null;
+  try { tools = await listCorosToolNames(accessToken); }
+  catch (e: any) { return Response.json({ error: `Tool discovery failed: ${e?.message || 'unavailable'}` }, { status: 502 }); }
+
+  const candidates = [
+    'queryRecoveryStatus', 'querySleepHrv', 'queryHrv', 'queryHrvData', 'queryRestingHeartRate',
+    'querySleepData', 'querySleepOverview', 'querySleep', 'queryStressLevel', 'queryDailyHealthData',
+  ];
+  const requested = Array.isArray(body.tools) ? body.tools.filter((t: any) => typeof t === 'string') : null;
+  const present = candidates
+    .filter((t) => tools!.includes(t))
+    .filter((t) => !requested || requested.includes(t));
+  const samples: any[] = [];
+  for (const tool of present) {
+    try {
+      const args = tool === 'queryRecoveryStatus' ? {} : { days: window.days };
+      const text = mcpText(await mcpToolCall(accessToken, tool, args));
+      const cap = Math.min(6000, Math.max(200, Number(body.sample_chars) || 600));
+      samples.push({ tool, ok: true, chars: text.length, sample: text.slice(0, cap) });
+    } catch (e: any) {
+      samples.push({ tool, ok: false, error: String(e?.message || 'failed').slice(0, 300) });
+    }
+  }
+
+  const pull = await pullCorosRecovery(accessToken, { today: resolved.date, days: window.days, toolsAvailable: tools });
+  // The parsed values themselves, so units and date attribution can be checked against
+  // what the COROS app shows for the same nights.
+  const parsed_sample = [...pull.byDate.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .slice(0, 3)
+    .map(([date, day]) => ({ date, ...day }));
+
+  return Response.json({
+    tools_available: tools,
+    candidates_present: present,
+    window,
+    report_date_basis: resolved.basis,
+    signals: pull.signals,
+    dates_found: pull.byDate.size,
+    parsed_sample,
+    samples,
+  });
 }
 
 // Scheduled (workflow) entry point: refresh tokens + sync every connected athlete. Admin-only:
@@ -1082,7 +1099,8 @@ Deno.serve(async (req) => {
     if (action === 'status') return await handleStatus(base44);
     if (action === 'sync_historical') return await handleSyncHistorical(base44);
     if (action === 'list_tools') return await handleListTools(base44);
-    if (action === 'sync_recovery') return await handleSyncRecovery(base44);
+    if (action === 'sync_recovery') return await handleSyncRecovery(base44, body);
+    if (action === 'diagnose_recovery') return await handleDiagnoseRecovery(base44, body);
     if (action === 'sync_all') return await handleSyncAll(base44);
     if (action === 'disconnect') return await handleDisconnect(base44);
 

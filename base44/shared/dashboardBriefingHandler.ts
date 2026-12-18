@@ -4,6 +4,7 @@ import { claimAiAllowance } from './aiGuard.ts';
 import { resolveAthleteIntelligenceOwner } from './resolveAthleteIntelligenceOwner.ts';
 import { athleteRowsFromResponse, readScopedAthleteRows } from './readScopedAthleteRows.ts';
 import { buildBriefingEvidence, deterministicBriefing, briefingIsGrounded } from './dashboardBriefingEvidence.ts';
+import { weekStartOf } from './weeklySynthesis.ts';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
 const reply = (obj: any, status = 200) => Response.json(obj, { status, headers: NO_STORE });
@@ -18,6 +19,69 @@ async function coachMessages(entity: any, athleteId: string) {
   return rows;
 }
 
+function firstRow(response: any) {
+  if (Array.isArray(response)) return response[0] ?? null;
+  if (Array.isArray(response?.data)) return response.data[0] ?? null;
+  return null;
+}
+
+/**
+ * The stored weekly synthesis for the current week, reduced to its sentences.
+ * A missing entity or a failed read yields null, never a fabricated week.
+ */
+async function latestWeekly(entities: any, athleteId: string, today: string) {
+  if (!entities?.WeeklySynthesis?.filter) return null;
+  const row = firstRow(
+    await entities.WeeklySynthesis.filter(
+      { athlete_id: athleteId, week_start: weekStartOf(today) },
+      '-created_date',
+      1,
+    ).catch(() => null),
+  );
+  if (!row || row.status === 'pending') return null;
+  const text = (value: unknown, limit = 300) => (typeof value === 'string' ? value.slice(0, limit) : '');
+  return {
+    available: true,
+    week_start: typeof row.week_start === 'string' ? row.week_start : null,
+    headline: text(row.headline, 240),
+    completed_vs_planned: text(row.completed_vs_planned),
+    load_trend: text(row.load_trend),
+    recovery_pace: text(row.recovery_pace),
+    next_week: Array.isArray(row.next_week)
+      ? row.next_week.map((step: any) => step?.action).filter((value: any) => typeof value === 'string').slice(0, 2)
+      : [],
+    gaps: Array.isArray(row.evidence_gaps)
+      ? row.evidence_gaps.filter((gap: any) => typeof gap === 'string').slice(0, 3)
+      : [],
+  };
+}
+
+/** The stored multi-week adaptation record, reduced to its verdict and signals. */
+async function latestAdaptation(entities: any, athleteId: string) {
+  if (!entities?.AthleteAdaptation?.filter) return null;
+  const row = firstRow(
+    await entities.AthleteAdaptation.filter({ athlete_id: athleteId }, '-generated_at', 1).catch(() => null),
+  );
+  if (!row || typeof row.state !== 'string') return null;
+  const texts = (list: any) =>
+    Array.isArray(list)
+      ? list.map((item: any) => item?.text).filter((value: any) => typeof value === 'string').slice(0, 3)
+      : [];
+  return {
+    available: true,
+    state: row.state,
+    confidence: typeof row.confidence === 'string' ? row.confidence : 'low',
+    explanation: typeof row.explanation === 'string' ? row.explanation.slice(0, 300) : '',
+    performance_available: row.performance?.available === true,
+    performance_delta_pct: typeof row.performance?.ef_delta_pct === 'number' ? row.performance.ef_delta_pct : null,
+    recovery_pace: typeof row.recovery?.pace === 'string' ? row.recovery.pace : 'unknown',
+    load_delta_pct: typeof row.load_state?.delta_pct === 'number' ? row.load_state.delta_pct : null,
+    atl_ctl_ratio: typeof row.load_state?.atl_ctl_ratio === 'number' ? row.load_state.atl_ctl_ratio : null,
+    working: texts(row.working),
+    not_working: texts(row.not_working),
+  };
+}
+
 // Only a finite list of derived numeric and categorical observations is allowed
 // in the AI prompt. No raw workouts, health notes, conversation text or IDs.
 export function safeBriefingPrompt(evidence: any) {
@@ -30,9 +94,11 @@ export function safeBriefingPrompt(evidence: any) {
     modelled_ctl: evidence.modelled_ctl,
     readiness_value: evidence.readiness_value,
     injury_context: evidence.injury_context,
+    weekly_synthesis: evidence.weekly,
+    adaptation: evidence.adaptation,
     constraints: evidence.constraints,
   };
-  return `Write a concise evidence-bound endurance training briefing, two sentences (max 300 characters) and one next step (max 160 characters). Use only the coarse observations below. Injury history is intentionally not provided. Never infer missing sessions are rest days, explain why activity changed, imply injury recovery/clearance, or assert CTL proves physiological fitness change. Never suggest restoring or increasing training load based on a low CTL. If restriction information exists or is unavailable, explicitly defer training changes until current restrictions are confirmed. Do not diagnose medical conditions. Avoid generic consistency warnings or praise about readiness without a measured baseline. Output JSON fields assessment and next_step only.\nOBSERVATIONS: ${JSON.stringify(e)}`;
+  return `Write a concise evidence-bound endurance training briefing, two sentences (max 300 characters) and one next step (max 160 characters). Use only the coarse observations below. Injury history is intentionally not provided. Never infer missing sessions are rest days, explain why activity changed, imply injury recovery/clearance, or assert CTL proves physiological fitness change. Never suggest restoring or increasing training load based on a low CTL. If restriction information exists or is unavailable, explicitly defer training changes until current restrictions are confirmed. Do not diagnose medical conditions. Avoid generic consistency warnings or praise about readiness without a measured baseline. The weekly synthesis is the authoritative statement of this week: do not restate its numbers differently. The adaptation summary is authoritative for the multi-week direction: never call training progressing when its state is uncertain or detraining, never call it detraining when the state is not detraining, and never present modelled load as measured performance. Cover what happened this week, what changed over recent weeks, whether training is producing the expected response, what deserves attention, and one next step. Output JSON fields assessment and next_step only.\nOBSERVATIONS: ${JSON.stringify(e)}`;
 }
 
 export async function handleCoachBriefing(base44: any, req: Request) {
@@ -58,18 +124,26 @@ export async function handleCoachBriefing(base44: any, req: Request) {
     const earliest = new Date(now - 13 * 86_400_000).toISOString().slice(0, 10);
     const recoveryEarliest = new Date(now - 86_400_000).toISOString().slice(0, 10);
     const entities = base44.asServiceRole.entities;
-    const [workouts, metrics, messages] = await Promise.all([
+    const [workouts, metrics, messages, weeklyRow, adaptationRow] = await Promise.all([
       readScopedAthleteRows(entities.WorkoutSession, athleteId, earliest, FIELDS_WORKOUT, 1000, today),
       readScopedAthleteRows(entities.DailyMetrics, athleteId, recoveryEarliest, FIELDS_METRICS, 250, today, false),
       coachMessages(entities.CoachMessage, athleteId),
+      latestWeekly(entities, athleteId, today),
+      latestAdaptation(entities, athleteId),
     ]);
-    const evidence = buildBriefingEvidence(athlete, workouts, metrics, messages, today);
+    const evidence = buildBriefingEvidence(athlete, workouts, metrics, messages, today, {
+      weekly: weeklyRow,
+      adaptation: adaptationRow,
+    });
     if (evidence.state !== 'observational_only') return reply({ error: 'Evidence unavailable' }, 503);
     const fallback = deterministicBriefing(evidence);
     if (!fallback) return reply({ error: 'Evidence unavailable' }, 503);
     if (evidence.sessions_last_14d === 0) {
       return reply({ success: true, result: fallback, evidence_status: fallback.confidence,
-        source: 'deterministic', as_of: today, generated_at: new Date().toISOString(), message: 'No saved workouts in the last 14 days' });
+        source: 'deterministic', as_of: today, generated_at: new Date().toISOString(),
+        weekly_source: weeklyRow ? 'stored_synthesis' : 'derived',
+        adaptation_state: adaptationRow?.state ?? null,
+        message: 'No saved workouts in the last 14 days' });
     }
     let result = fallback;
     let source = 'deterministic';
@@ -94,7 +168,10 @@ export async function handleCoachBriefing(base44: any, req: Request) {
     } catch {
       // Privacy-safe, evidence-bound deterministic fallback remains available.
     }
-    return reply({ success: true, result, source, as_of: today, generated_at: new Date().toISOString(), evidence_status: fallback.confidence });
+    return reply({ success: true, result, source, as_of: today, generated_at: new Date().toISOString(),
+      evidence_status: fallback.confidence,
+      weekly_source: weeklyRow ? 'stored_synthesis' : 'derived',
+      adaptation_state: adaptationRow?.state ?? null });
   } catch {
     // Fail closed, including if the coach message source is unavailable.
     return reply({ error: 'Verified coaching evidence unavailable' }, 503);

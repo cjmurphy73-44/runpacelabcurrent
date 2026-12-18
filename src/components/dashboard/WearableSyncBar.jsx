@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { RefreshCw, Watch, AlertTriangle, ChevronDown } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import ConnectionHealthBanner from "@/components/dashboard/ConnectionHealthBanner";
-import moment from "moment";
+import { lastSyncLabel } from "@/lib/deviceConnectionState";
+import { localCalendarDate } from "@/lib/localCalendarDate";
 
 const PROVIDERS = [
   { fn: "corosSync", label: "COROS", syncActions: ["sync_historical", "sync_recovery"] },
@@ -57,7 +58,9 @@ export default function WearableSyncBar({ onSynced, showConnect = true }) {
       for (const { fn, label, syncActions } of connected) {
         for (const action of syncActions) {
           try {
-            const { data } = await base44.functions.invoke(fn, { action });
+            // `today` lets the provider attribute an overnight record to the athlete's own
+            // calendar date instead of the server's UTC date.
+            const { data } = await base44.functions.invoke(fn, { action, today: localCalendarDate() });
             const outcome = summarizeProviderSyncResult(data, label, action);
             imported += outcome.workouts;
             recovered += outcome.recovery;
@@ -101,6 +104,16 @@ export default function WearableSyncBar({ onSynced, showConnect = true }) {
   };
 
   const hasStatusIssue = broken.length > 0 || unknown.length > 0;
+  // Name only what was actually imported, so a recovery-only sync never reads as
+  // "0 workouts and 15 recovery days".
+  const importedPhrase = (() => {
+    if (!syncResult) return "";
+    const parts = [];
+    if (syncResult.workouts) parts.push(`${syncResult.workouts} workout${syncResult.workouts === 1 ? "" : "s"}`);
+    if (syncResult.recovery) parts.push(`${syncResult.recovery} recovery day${syncResult.recovery === 1 ? "" : "s"}`);
+    if (!parts.length) return "";
+    return `${parts.join(" and ")} reported imported`;
+  })();
   if (connected.length === 0 && !hasStatusIssue && !showConnect) return null;
 
   return (
@@ -124,8 +137,8 @@ export default function WearableSyncBar({ onSynced, showConnect = true }) {
               <p className="text-xs leading-relaxed text-muted-foreground">
                 {syncResult.archiveOnly
                   ? "Workout and recovery sync finished. Some original recordings still need verification."
-                  : syncResult.workouts||syncResult.recovery
-                  ? `${syncResult.workouts} workout(s) and ${syncResult.recovery} recovery day(s) reported imported, but the sync was not fully verified.`
+                  : importedPhrase
+                  ? `${importedPhrase}, but the sync was not fully verified.`
                   :"No new workouts or recovery days were confirmed. Your saved history remains available."}
               </p>
               <details className="pt-1">
@@ -150,7 +163,7 @@ export default function WearableSyncBar({ onSynced, showConnect = true }) {
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/60 px-3 py-2">
           <ul aria-label="Connected devices" className="min-w-0 space-y-1.5 text-xs">
             {connected.map(({ label, status }) => {
-              const lastSync = status.last_sync_at ? moment(status.last_sync_at) : null;
+              const lastSync = lastSyncLabel(status.last_sync_at);
               const hadIssue = unresolved.some(device => device.label === label);
               return <li key={label} className="flex items-start gap-1.5">
                 <Watch className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
@@ -158,7 +171,7 @@ export default function WearableSyncBar({ onSynced, showConnect = true }) {
                   <p className="font-medium">{label} connected</p>
                   <p className="text-muted-foreground">{hadIssue
                     ? "Last sync reported an issue"
-                    : lastSync?.isValid() ? `Last reported sync ${lastSync.fromNow()}` : "Waiting for the first sync"}</p>
+                    : lastSync ? `Last sync ${lastSync}` : "Waiting for the first sync"}</p>
                 </div>
               </li>;
             })}

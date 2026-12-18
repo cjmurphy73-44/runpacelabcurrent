@@ -56,6 +56,15 @@ export function summarizeProviderSyncResult(data, providerLabel, action) {
     issues.push('Some workout saves could not be confirmed.');
   if(data?.training_load_refreshed===false&&!issues.some(x=>/load/i.test(x)))
     issues.push('Training-load calculations have not finished.');
+  // A provider can report which individual signal failed. Name it, so "recovery sync
+  // incomplete" is never the only thing the athlete can act on.
+  if (Array.isArray(data?.failed_signals)) {
+    for (const label of data.failed_signals.slice(0, 3)) {
+      if (typeof label !== 'string' || !label.trim()) continue;
+      const message = `${label.trim()} could not be imported.`;
+      if (!issues.includes(message)) issues.push(message);
+    }
+  }
   if (partial || malformed) {
     if(!issues.length)issues.push(`${providerLabel} ${action === 'sync_recovery' ? 'recovery' : 'workout'} sync incomplete; the provider did not confirm a complete result.`);
   }

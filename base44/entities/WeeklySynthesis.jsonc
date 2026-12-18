@@ -1,0 +1,280 @@
+{
+  "name": "WeeklySynthesis",
+  "type": "object",
+  "description": "One evidence-bound weekly training synthesis per athlete and week. Written by the weeklySynthesis backend function after the deterministic weekly block is computed; the model only fills sections the athlete's data supports. One record per athlete-week: a repeat request reuses the stored record unless the athlete asks for a rebuild.",
+  "properties": {
+    "athlete_id": {
+      "type": "string",
+      "description": "References AthleteProfile.id this week belongs to"
+    },
+    "week_start": {
+      "type": "string",
+      "format": "date",
+      "description": "Monday that starts the seven-day window"
+    },
+    "week_end": {
+      "type": "string",
+      "format": "date",
+      "description": "Sunday that closes the seven-day window"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "complete",
+        "insufficient"
+      ],
+      "default": "pending",
+      "description": "complete when a synthesis exists; insufficient when the week holds no workouts and no planned sessions, so no synthesis is written"
+    },
+    "headline": {
+      "type": "string",
+      "description": "One-sentence verdict for the week"
+    },
+    "narrative": {
+      "type": "string",
+      "description": "Two or three sentences connecting the week's pattern to what to consider next"
+    },
+    "completed_vs_planned": {
+      "type": "string",
+      "description": "Completed versus planned sessions, or a stated reason the comparison is not assessed"
+    },
+    "load_trend": {
+      "type": "string",
+      "description": "How weekly load sits against the four-week baseline, or a stated reason the comparison is withheld"
+    },
+    "recovery_pace": {
+      "type": "string",
+      "description": "Whether recorded recovery is keeping pace with training, or a stated reason it cannot be assessed"
+    },
+    "improving": {
+      "type": "array",
+      "description": "Observations the recorded data supports, each naming the field it rests on",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "basis"
+        ]
+      }
+    },
+    "attention": {
+      "type": "array",
+      "description": "What is uncertain or worth watching, each naming the field or missing evidence it rests on",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "basis"
+        ]
+      }
+    },
+    "next_week": {
+      "type": "array",
+      "description": "Proportionate steps for next week, each citing the evidence it follows from",
+      "items": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "observation",
+              "inference"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "basis"
+        ]
+      }
+    },
+    "top_sessions": {
+      "type": "array",
+      "description": "The sessions that carried the most of the week's load",
+      "items": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "sport": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "number"
+          },
+          "load": {
+            "type": "number"
+          },
+          "share_pct": {
+            "type": "number"
+          },
+          "measured": {
+            "type": "boolean"
+          },
+          "planned": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "evidence_gaps": {
+      "type": "array",
+      "description": "Data the week did not contain, stated plainly rather than filled in",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sample": {
+      "type": "object",
+      "description": "Sample sufficiency behind the synthesis, shown with it",
+      "properties": {
+        "sessions": {
+          "type": "number"
+        },
+        "minutes": {
+          "type": "number"
+        },
+        "load": {
+          "type": "number"
+        },
+        "load_per_day": {
+          "type": "number",
+          "description": "Load per elapsed day of the current week"
+        },
+        "baseline_load_per_day": {
+          "type": "number",
+          "description": "Four-week baseline load per calendar day"
+        },
+        "delta_load_per_day_pct": {
+          "type": "number",
+          "description": "Per-day load change against the baseline"
+        },
+        "verified_load_share_pct": {
+          "type": "number"
+        },
+        "baseline_weeks_with_data": {
+          "type": "number"
+        },
+        "baseline_sufficient": {
+          "type": "boolean"
+        },
+        "recovery_days": {
+          "type": "number"
+        },
+        "readiness_avg": {
+          "type": "number"
+        },
+        "plan_available": {
+          "type": "boolean"
+        },
+        "plan_active": {
+          "type": "boolean",
+          "description": "Whether an active TrainingPlan exists, even with no sessions scheduled this week"
+        },
+        "plan_planned": {
+          "type": "number"
+        },
+        "plan_completed": {
+          "type": "number"
+        },
+        "week_partial": {
+          "type": "boolean"
+        },
+        "days_elapsed": {
+          "type": "number"
+        }
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "deterministic",
+        "llm_screened"
+      ],
+      "default": "deterministic",
+      "description": "deterministic when every sentence came from the computed block; llm_screened when a model answer passed the evidence gate"
+    },
+    "report_date_basis": {
+      "type": "string",
+      "enum": [
+        "athlete_local",
+        "server_utc"
+      ],
+      "description": "Which clock chose the week window"
+    },
+    "evidence_json": {
+      "type": "string",
+      "description": "Snapshot of the deterministic weekly block the synthesis was written from, retained for audit"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Optional freeform description (up to 1000 characters) that makes this record text-searchable for AI-assisted discovery."
+    }
+  },
+  "required": [
+    "athlete_id",
+    "week_start"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "$or": [
+        {
+          "data.athlete_id": "{{user.data.verified_athlete_profile_id}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

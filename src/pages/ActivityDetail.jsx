@@ -3,24 +3,20 @@ import { useParams, useLocation, Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { base44 } from "@/api/base44Client";
-import { compareCompletedPrescription, presentSavedSteps } from "@/lib/sessionPrescriptionPresentation";
+import { presentSavedSteps } from "@/lib/sessionPrescriptionPresentation";
+import { resolvePlannedSessionLink, loadPlanDateCandidates } from "@/lib/plannedSessionLink";
 import { useSubscription } from "@/hooks/useSubscription";
 import RecordingIntervals from "@/components/workout/RecordingIntervals";
 import CorosOriginalRecording from "@/components/workout/CorosOriginalRecording";
-import WorkoutZonePanel from "@/components/workout/WorkoutZonePanel";
 import WorkoutFitnessImpact from "@/components/workout/WorkoutFitnessImpact";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import WorkoutOriginalRecording, { useOriginalRecording } from "@/components/workout/WorkoutOriginalRecording";
 import WorkoutSessionActions from "@/components/workout/WorkoutSessionActions";
 import CyclingPowerScenario from "@/components/workout/CyclingPowerScenario";
 import PageShell from "@/components/layout/PageShell";
 import SectionHeading from "@/components/layout/SectionHeading";
-import { ArrowLeft, Sparkles, Activity as ActivityIcon, Clock, MapPin, HeartPulse, Gauge, RotateCw, AlertCircle, Files, Layers, Flame,  TrendingDown } from "lucide-react";
-import { workoutLoadPresentation } from "@/lib/workoutLoadPresentation";
-import { aerobicDecouplingInterpretation, efficiencyFactorInterpretation } from "@/lib/workoutInterpretation";
-import { AuditBadge } from "@/components/ui/AuditBadge";
+import { ArrowLeft, Sparkles, Activity as ActivityIcon, HeartPulse, Files, Layers } from "lucide-react";
 import { hasVerifiedStreams } from "@/lib/streamValidity";
 import { recordingCoverage } from "@/lib/recordingCoverage";
 import { hasVerifiedHrCoverage } from "@/lib/workoutRecordingEvidence";
@@ -28,18 +24,12 @@ import WorkoutRecordingEvidence from "@/components/workout/WorkoutRecordingEvide
 import WorkoutReviewLead from "@/components/workout/WorkoutReviewLead";
 import WorkoutComparableHistory from "@/components/workout/WorkoutComparableHistory";
 import WorkoutAthleteReflection from "@/components/workout/WorkoutAthleteReflection";
-import { normalizedPacePower, sessionCalories } from "@/lib/workoutAnalytics";
+import WorkoutReportSummary from "@/components/workout/WorkoutReportSummary";
+import PlanVsActualCard from "@/components/workout/PlanVsActualCard";
+import WorkoutExecutionEvidence from "@/components/workout/WorkoutExecutionEvidence";
+import CoachInterpretation from "@/components/workout/CoachInterpretation";
+import { sessionCalories } from "@/lib/workoutAnalytics";
 import { splitMetric, splitMetricLabel, splitDistanceText, splitDurationText } from "@/lib/splitMetrics";
-
-// Intensity → dynamic color tokens used across the insight card.
-const INTENSITY_STYLES = {
-  easy:      { label: "Easy",      chip: "bg-emerald-100 text-emerald-700 border-emerald-300", bar: "bg-emerald-500", ring: "border-l-emerald-500" },
-  moderate:  { label: "Moderate",  chip: "bg-amber-100 text-amber-700 border-amber-300",     bar: "bg-amber-500",   ring: "border-l-amber-500" },
-  hard:      { label: "Hard",      chip: "bg-orange-100 text-orange-700 border-orange-300", bar: "bg-orange-500",  ring: "border-l-orange-500" },
-  very_hard: { label: "Very Hard", chip: "bg-rose-100 text-rose-700 border-rose-300",       bar: "bg-rose-500",    ring: "border-l-rose-500" },
-};
-
-const INTENSITY_BAR_WIDTH = { easy: 25, moderate: 55, hard: 80, very_hard: 100 };
 
 // Quantum Polar file-type badges + parse-status pills.
 const FILE_TYPE_STYLES = {
@@ -80,6 +70,7 @@ function WorkoutActivity({ id }) {
   const [retrying, setRetrying] = useState(false);
   const [insightError, setInsightError] = useState("");
   const [planSession, setPlanSession] = useState(null);
+  const [planCandidates, setPlanCandidates] = useState(undefined);
   const [athlete, setAthlete] = useState(null);
   const [fitnessRevision, setFitnessRevision] = useState(0);
   const [corosRecordingVerified,setCorosRecordingVerified]=useState(false);
@@ -144,10 +135,14 @@ function WorkoutActivity({ id }) {
         base44.entities.TrainingPlanSession.get(workout.training_plan_session_id)
           .then(response => {
             const session = response?.id ? response : response?.data;
-            if (compareCompletedPrescription(session, workout)) ifActive(() => setPlanSession(session));
+            if (session?.id) ifActive(() => setPlanSession(session));
           })
           .catch(() => {});
       }
+      // Planned sessions for this workout's own date, used only as context.
+      // resolvePlannedSessionLink decides whether any of them can be linked.
+      loadPlanDateCandidates(base44.entities.TrainingPlanSession, workout)
+        .then(rows => ifActive(() => setPlanCandidates(rows)));
       if ((hasVerifiedStreams(workout) && !workout.zone_bounds_bpm?.length) ||
           (workout.sport === "cycling" && !workout.avg_power) ||
           (workout.avg_hr && !workout.active_calories)) {
@@ -199,8 +194,6 @@ function WorkoutActivity({ id }) {
     );
   }
 
-  const style = feedback?.intensity ? INTENSITY_STYLES[feedback.intensity] : null;
-  const isFailed = feedback?.status === "failed";
   const feedbackUsesEarlierData = feedback && workout.original_recording_sha256 &&
     feedback.input_recording_sha256 !== workout.original_recording_sha256;
 
@@ -247,20 +240,7 @@ function WorkoutActivity({ id }) {
     }
   };
 
-  const load = workoutLoadPresentation(workout);
   const calories = sessionCalories(workout, athlete);
-  const summary = [
-    { icon: Clock, label: "Duration", value: workout.duration_minutes ? `${workout.duration_minutes} min` : "—" },
-    { icon: MapPin, label: "Distance", value: workout.distance_km ? `${workout.distance_km} km` : "—" },
-    { icon: HeartPulse, label: "Avg HR", value: workout.avg_hr ? `${workout.avg_hr} bpm` : "—" },
-    { icon: HeartPulse, label: "Max HR", value: workout.max_hr ? `${workout.max_hr} bpm` : "—" },
-    { icon: Gauge, label: "Training load", value: load.amount, detail: load.amount === "Load unavailable" ? null : load.label },
-    { icon: Gauge, label: workout.avg_power ? "Avg power" : splitMetricLabel(workout.sport), value: normalizedPacePower(workout) },
-    ...(calories.kcal ? [{
-      icon: Flame, label: "Energy", value: `${calories.kcal} kcal`,
-      detail: calories.basis || (calories.source === "device" ? "Device reported" : calories.source === "manual" ? "Manually entered" : "Estimated"),
-    }] : []),
-  ];
 
   const title = workout.sport
     ? workout.sport.charAt(0).toUpperCase() + workout.sport.slice(1) + " session"
@@ -271,8 +251,9 @@ function WorkoutActivity({ id }) {
   const canLoadCoros = !coachView && !hasOriginal && workout.source_provider === "coros" && Boolean(workout.provider_activity_id);
   const canAttachRecording = !coachView && !hasOriginal &&
     (!hasCompleteInlineRecording || !hasVerifiedHrCoverage(workout));
-  const execution = compareCompletedPrescription(planSession, workout);
-  const instructions = execution ? presentSavedSteps(planSession) : null;
+  const planLink = resolvePlannedSessionLink({ workout, recordedSession: planSession, candidates: planCandidates });
+  const instructions = planLink.state === "linked"
+    ? presentSavedSteps(planLink.session || planSession) : null;
   const sortedAssets = [...(Array.isArray(assets) ? assets : [])].sort((a, b) => (SOURCE_PRIORITY_UI[b.file_type] || 0) - (SOURCE_PRIORITY_UI[a.file_type] || 0) || (a.uploaded_at || "").localeCompare(b.uploaded_at || ""));
 
   return (
@@ -291,62 +272,23 @@ function WorkoutActivity({ id }) {
         />
         <WorkoutReviewLead workout={workout} verifiedOriginal={Boolean(original.isSuccess || corosRecordingVerified)}
           canRecoverRecording={canAttachRecording} />
-        <details className="rounded-lg border border-border px-4 py-3 text-sm">
-          <summary className="cursor-pointer font-medium">Additional session measurements</summary>
-          <Card className="mt-3 border-0 bg-secondary/20 shadow-none">
-          <CardContent className="grid grid-cols-2 gap-4 pt-5 sm:grid-cols-4">
-            {summary.map((s) => (
-              <div key={s.label} className="space-y-1">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <s.icon className="w-3.5 h-3.5" />{s.label}
-                </div>
-                <div className="text-lg font-heading font-semibold">{s.value}</div>
-                {s.detail && <div className="text-xs text-muted-foreground">{s.detail}</div>}
-              </div>
-            ))}
-          </CardContent>
-          </Card>
-        </details>
+        <WorkoutReportSummary workout={workout} calories={calories} />
+        <PlanVsActualCard link={planLink} workout={workout} planSession={planSession}
+          instructions={instructions} allowNoLink={!coachView} />
+        <WorkoutExecutionEvidence workout={workout} athlete={athlete} originalAnalysis={original.data} />
         <WorkoutComparableHistory workout={workout} accountId={user?.id} readOnly={coachView} />
         <WorkoutAthleteReflection workout={workout} accountId={user?.id} readOnly={coachView} />
-        {execution && (
-          <Card>
-            <CardContent className="space-y-3 pt-5 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-medium">Plan vs. completed</h3>
-                <Button asChild size="sm" variant="outline"><Link to={`/calendar?date=${encodeURIComponent(planSession.date)}`}>View plan week</Link></Button>
-              </div>
-              <p className="text-muted-foreground">
-                {execution.plannedMinutes === null ? "Planned duration unavailable" : `${execution.plannedMinutes} min planned`}
-                {execution.recordedMinutes !== null && ` · ${Math.round(execution.recordedMinutes)} min recorded`}
-                {execution.differenceMinutes !== null && execution.differenceMinutes !== 0 &&
-                  ` · ${Math.abs(execution.differenceMinutes)} min ${execution.differenceMinutes > 0 ? "longer" : "shorter"}`}
-              </p>
-              {planSession.prescribed_intensity_zone &&
-                <p className="text-muted-foreground">Plan target: {planSession.prescribed_intensity_zone}</p>}
-              {!execution.sameSport &&
-                <p className="text-xs text-muted-foreground">The planned and recorded sports differ. Intensity is shown only for comparable sports.</p>}
-              {execution.comparisons.length > 0 && <dl className="grid gap-2 sm:grid-cols-2">
-                {execution.comparisons.map(row => <div key={row.label} className="rounded border p-2">
-                  <dt className="font-medium">{row.label}</dt>
-                  <dd className="text-xs text-muted-foreground">Target {row.target} · {row.recorded ?? "Reliable workout average unavailable"}</dd>
-                </div>)}
-              </dl>}
-              {execution.comparisons.length > 0 &&
-                <p className="text-xs text-muted-foreground">Workout averages do not show which intervals met their targets.</p>}
-              {instructions?.state === "available" && <details>
-                <summary className="min-h-10 cursor-pointer font-medium">Saved session instructions</summary>
-                <ol className="list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
-                  {instructions.steps.map(step => <li key={step.key}>
-                    {step.name} · {step.duration}
-                    {step.targets.map(target => <span key={target.label}> · {target.value}</span>)}
-                    {step.description && <p>{step.description}</p>}
-                  </li>)}
-                </ol>
-              </details>}
-            </CardContent>
-          </Card>
-        )}
+      </section>
+
+      <section className="space-y-4" id="coach-insight">
+        <SectionHeading
+          title="Coach interpretation"
+          description="What the evidence supports, what it does not, and what to do next."
+          icon={Sparkles}
+        />
+        <CoachInterpretation feedback={feedback} loading={feedbackLoading} retrying={retrying}
+          readOnly={coachView} error={insightError} usesEarlierData={feedbackUsesEarlierData}
+          onRetry={handleRetry} />
       </section>
 
       <section className="space-y-4" id="recording" tabIndex={-1} style={{ scrollMarginTop: "5rem" }}>
@@ -383,7 +325,6 @@ function WorkoutActivity({ id }) {
                   <p role="alert" className="text-sm text-muted-foreground">Could not verify the saved recording.</p>
                   <Button size="sm" variant="outline" onClick={() => original.refetch()}>Retry</Button>
                 </div>}
-                {!original.isFetching && <WorkoutZonePanel workout={workout} athlete={athlete} originalAnalysis={original.data} showImport={false} />}
                 {!coachView && workout.source_provider === "coros" && !workout.provider_activity_id && !hasInlineRecording && (
                   <p className="text-sm text-muted-foreground">This workout has no COROS activity ID for an exact recording lookup.</p>
                 )}
@@ -404,35 +345,6 @@ function WorkoutActivity({ id }) {
         </Card>
         {!coachView && <WorkoutFitnessImpact key={fitnessRevision} workout={workout} athleteId={workout.athlete_id} />}
       </section>
-
-      {(workout.efficiency_factor != null || workout.aerobic_decoupling != null) && (
-        <section className="space-y-4">
-          <SectionHeading
-            title="Efficiency & decoupling"
-            description="Aerobic efficiency and pace/HR drift for this session."
-            icon={TrendingDown}
-            action={<AuditBadge metric="decoupling" />}
-          />
-          <Card>
-            <CardContent className="pt-6 grid grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <div className="text-xs text-muted-foreground">Efficiency Factor</div>
-                <div className="text-lg font-heading font-semibold tabular-nums">
-                  {workout.efficiency_factor != null ? Number(workout.efficiency_factor).toFixed(2) : "—"}
-                </div>
-                <p className="text-xs text-muted-foreground">{efficiencyFactorInterpretation(workout.efficiency_factor, workout.sport)}</p>
-              </div>
-              <div className="space-y-1">
-                <div className="text-xs text-muted-foreground">Aerobic Decoupling (Pa:HR)</div>
-                <div className="text-lg font-heading font-semibold tabular-nums">
-                  {workout.aerobic_decoupling != null ? `${Number(workout.aerobic_decoupling).toFixed(1)}%` : "—"}
-                </div>
-                <p className="text-xs text-muted-foreground">{aerobicDecouplingInterpretation(workout.aerobic_decoupling)}</p>
-              </div>
-            </CardContent>
-          </Card>
-        </section>
-      )}
 
       {!coachView && (sortedAssets.length > 0 || assetError) && <section className="space-y-4">
         <SectionHeading
@@ -506,78 +418,6 @@ function WorkoutActivity({ id }) {
         </section>
       )}
 
-      <section className="space-y-4" id="coach-insight">
-        <SectionHeading
-          title="AI post-workout insight"
-          description="AI analysis of this workout and your available training data."
-          icon={Sparkles}
-        />
-        <Card className={`border-l-4 ${isFailed ? "border-l-rose-400" : style ? style.ring : "border-l-transparent"}`}>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0">
-            <CardTitle className="text-base">Coach feedback</CardTitle>
-            {isFailed ? (
-              <Badge variant="outline" className="bg-rose-50 text-rose-600 border-rose-200">Retry needed</Badge>
-            ) : style ? (
-              <Badge variant="outline" className={style.chip}>{style.label} intensity</Badge>
-            ) : feedback ? (
-              <Badge variant="outline">Pending</Badge>
-            ) : null}
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {insightError && <p role="alert" className="text-sm text-destructive">{insightError}</p>}
-            {feedbackUsesEarlierData && !isFailed && !coachView && (
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-xs text-muted-foreground">This insight predates the attached recording.</p>
-                <Button size="sm" variant="outline" onClick={handleRetry} disabled={retrying}>
-                  {retrying ? "Generating insights…" : "Refresh coach insight"}
-                </Button>
-              </div>
-            )}
-            {style && !isFailed && (
-              <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-                <div
-                  className={`h-full ${style.bar} transition-all`}
-                  style={{ width: `${INTENSITY_BAR_WIDTH[feedback.intensity]}%` }}
-                />
-              </div>
-            )}
-            {feedback ? (
-              isFailed ? (
-                <div className="space-y-3">
-                  <p className="flex items-start gap-2 text-sm text-rose-600">
-                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                    <span>{feedback.feedback}</span>
-                  </p>
-                  <Button size="sm" variant="outline" onClick={handleRetry} disabled={retrying || coachView} className="gap-1.5">
-                    <RotateCw className={`w-3.5 h-3.5 ${retrying ? "animate-spin" : ""}`} />
-                    {retrying ? "Retrying…" : "Retry"}
-                  </Button>
-                </div>
-              ) : (
-              <>
-                <p className="text-sm leading-relaxed">{feedback.feedback}</p>
-                {Array.isArray(feedback.highlights) && feedback.highlights.length > 0 && (
-                  <ul className="space-y-1.5">
-                    {feedback.highlights.map((h, i) => (
-                      <li key={i} className="flex gap-2 text-sm text-muted-foreground">
-                        <span className={`mt-1.5 inline-block w-1.5 h-1.5 rounded-full ${style ? style.bar : "bg-muted-foreground"}`} />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-              )
-            ) : feedbackLoading ? (
-              <p role="status" className="text-sm text-muted-foreground">Checking for coach insights…</p>
-            ) : (
-              <Button size="sm" variant="outline" onClick={handleRetry} disabled={retrying || coachView}>
-                {retrying ? "Generating insights…" : "Generate coach insights"}
-              </Button>
-            )}
-          </CardContent>
-        </Card>
-      </section>
       {!coachView && <WorkoutSessionActions workout={workout} onSaved={(updated) => {
         setWorkout(updated);
         setFitnessRevision(revision => revision + 1);

@@ -30,6 +30,7 @@ async function walk(dir) {
     // be resolved before checking whether they reach src/science.
     const specifiers = [...content.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s*)['"]([^'"]+)['"]/g)];
     for (const [, spec] of specifiers) {
+      if (spec.includes("private-science")) { violations.push(file); continue; }
       const isMath = spec.startsWith('@/science/') ||
         (spec.startsWith('.') && join(dir, spec).replaceAll('\\', '/').includes('/src/science/'));
       if (!isMath) continue;

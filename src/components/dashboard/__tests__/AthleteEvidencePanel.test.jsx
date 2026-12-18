@@ -269,3 +269,30 @@ describe("Shared athlete evidence across Home, Analytics and Recovery", () => {
      .toEqual([]);
  });
 });
+
+describe("Recovery pattern presentation",()=>{
+ const day="2026-12-05";
+ const payload=()=>({...buildCombinedAthleteUnderstanding([],Array.from({length:35},(_,i)=>({
+   date:new Date(Date.parse(day)-i*86400000).toISOString().slice(0,10),
+   hrv:i<7?40:50,resting_hr:52,
+ })),day),data_sources:{workouts:"verified_owner_scoped",recovery:"owner_scoped"}});
+ beforeEach(()=>{mocks.user={id:"owner"};mocks.invoke.mockReset();});
+ afterEach(cleanup);
+ it("shows server-computed medians and coverage on Recovery",async()=>{
+  mocks.invoke.mockResolvedValue({data:payload()});
+  render(<QueryClientProvider client={new QueryClient()}><RecoveryEvidenceCard athleteId="profile-one"/></QueryClientProvider>);
+  expect(await screen.findByText("Recent recovery patterns")).toBeTruthy();
+  expect(screen.getByText("Recent median vs 50 ms earlier")).toBeTruthy();
+  expect(screen.getByText("Below your earlier median")).toBeTruthy();
+  expect(screen.getAllByText("7/7 recent days · 28/28 earlier days").length).toBe(2);
+  expect(screen.getByText("Building your recovery history")).toBeTruthy();
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+ });
+ it("rejects malformed channels independently and keeps older reports usable",()=>{
+  const p=payload();p.recovery_patterns.channels.hrv.difference=500;
+  const result=interpretRecoveryEvidence(p);
+  expect(result.patterns.map(x=>x.state)).toEqual(["unavailable","compared","building"]);
+  expect(interpretRecoveryEvidence({...p,recovery_patterns:null}).patterns).toBeNull();
+  expect(interpretRecoveryEvidence({...p,data_sources:{recovery:"unavailable"}}).patterns).toBeUndefined();
+ });
+});

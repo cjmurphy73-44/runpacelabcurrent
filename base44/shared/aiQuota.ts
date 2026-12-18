@@ -17,7 +17,8 @@ export type AiAction =
   | 'ai_deep_dive'
   | 'coach_briefing'
   | 'generate_training_plan'
-  | 'post_workout_evaluation';
+  | 'post_workout_evaluation'
+  | 'weekly_synthesis';
 
 export interface AiQuotaRule {
   /** Slots allowed inside windowMs. */
@@ -52,6 +53,9 @@ export const AI_QUOTA_RULES: Record<AiAction, AiQuotaRule> = {
   coach_briefing: { max: 12, windowMs: DAY, dedupeWindowMs: MINUTE },
   generate_training_plan: { max: 5, windowMs: DAY },
   post_workout_evaluation: { max: 8, windowMs: 10 * MINUTE },
+  // One synthesis per athlete-week is cached on the record itself, so the cap only
+  // bounds genuine rebuilds of the current or a past week.
+  weekly_synthesis: { max: 6, windowMs: DAY, dedupeWindowMs: 10 * MINUTE },
 };
 
 export const AI_ACTION_VALUES = Object.keys(AI_QUOTA_RULES) as AiAction[];
