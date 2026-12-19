@@ -92,6 +92,15 @@ describe("Weekly intelligence card", () => {
     expect(screen.getByText("no plan sessions")).toBeTruthy();
   });
 
+  it("keeps the refresh control accessible at a mobile-sized tap target", async () => {
+    mocks.filter.mockResolvedValue({ items: [record()], has_more: false });
+    renderCard();
+
+    const refresh = await screen.findByRole("button", { name: "Refresh this week's summary" });
+    expect(refresh.className).toContain("min-h-11");
+    expect(refresh.className).toContain("min-w-11");
+  });
+
   it("visually separates what was recorded from what is inferred", async () => {
     mocks.filter.mockResolvedValue({ items: [record()], has_more: false });
     renderCard();

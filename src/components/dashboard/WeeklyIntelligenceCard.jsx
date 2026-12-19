@@ -132,9 +132,10 @@ export default function WeeklyIntelligenceCard({ athleteId }) {
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 shrink-0"
+            className="min-h-11 min-w-11 shrink-0"
             onClick={() => build(true)}
             disabled={building}
+            aria-label="Refresh this week's summary"
             title="Rebuild this week's summary"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${building ? "animate-spin" : ""}`} aria-hidden="true" />

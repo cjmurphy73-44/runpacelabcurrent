@@ -93,6 +93,15 @@ describe("Training response card", () => {
     expect(screen.getByText(/Performance is responding/)).toBeTruthy();
   });
 
+  it("keeps the refresh control accessible at a mobile-sized tap target", async () => {
+    mocks.filter.mockResolvedValue({ items: [record()], has_more: false });
+    renderCard();
+
+    const refresh = await screen.findByRole("button", { name: "Refresh training response" });
+    expect(refresh.className).toContain("min-h-11");
+    expect(refresh.className).toContain("min-w-11");
+  });
+
   it("separates measured response from calculated signals", async () => {
     mocks.filter.mockResolvedValue({ items: [record()], has_more: false });
     renderCard();
