@@ -123,6 +123,21 @@ describe("Training response card", () => {
     expect(link.getAttribute("href")).toBe("/plan");
   });
 
+
+  it("explains stale evidence and offers an explicit refresh action", async () => {
+    mocks.filter.mockResolvedValue({ items: [record({ as_of: "2026-12-09" })], has_more: false });
+    mocks.invoke.mockResolvedValue({ data: { success: true, cached: false, adaptation: record({ as_of: "2026-12-28" }) } });
+    renderCard();
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/This reading ends 2026-12-09/);
+    fireEvent.click(screen.getByRole("button", { name: /refresh evidence/i }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
+      "athleteAdaptation",
+      expect.objectContaining({ athlete_id: "a1", refresh: true }),
+    ));
+    expect(await screen.findByText("Progressing")).toBeTruthy();
+  });
+
   it("builds the first assessment from the dashboard", async () => {
     mocks.filter.mockResolvedValue({ items: [], has_more: false });
     mocks.invoke.mockResolvedValue({ data: { success: true, cached: false, adaptation: record() } });
