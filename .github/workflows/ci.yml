@@ -17,7 +17,7 @@ jobs:
   validate:
     name: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
@@ -49,3 +49,21 @@ jobs:
             exit 1
           fi
           echo 'No source maps in release bundle.'
+
+      - name: Install isolated browser-test runner
+        run: npm install --no-save --package-lock=false @playwright/test@1.58.2
+
+      - name: Install Chromium for acceptance tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Run fixture-only Home browser acceptance
+        run: npx playwright test -c acceptance/playwright.config.mjs
+
+      - name: Upload mobile and desktop acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpl-home-browser-acceptance
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
