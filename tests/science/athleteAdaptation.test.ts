@@ -357,8 +357,8 @@ describe('recovery evidence uses distinct calendar days', () => {
 
   it('gives each calendar day one vote even when duplicate readings disagree', () => {
     const recent = [
-      { date: '2026-12-08', readiness_score: 0 },
-      { date: '2026-12-08', readiness_score: 120 },
+      { date: '2026-12-08', readiness_score: 40 },
+      { date: '2026-12-08', readiness_score: 80 },
       { date: '2026-12-07', readiness_score: 60 },
       { date: '2026-12-06', readiness_score: 60 },
       { date: '2026-12-05', readiness_score: 60 },
