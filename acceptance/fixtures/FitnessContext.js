@@ -1,3 +1,5 @@
+import { dateKey } from "../dateKey.js";
+
 export function useFitness() {
-  return { dailyMetrics: [{ date: "2026-12-28", readiness_score: 72 }] };
+  return { dailyMetrics: [{ date: dateKey(0), readiness_score: 72 }] };
 }
