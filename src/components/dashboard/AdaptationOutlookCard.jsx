@@ -167,7 +167,8 @@ export default function AdaptationOutlookCard({ athleteId }) {
             className="h-8 w-8 shrink-0"
             onClick={() => build(true)}
             disabled={building}
-            title="Rebuild this assessment"
+            title="Refresh training evidence"
+            aria-label="Refresh training response using latest recorded data"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${building ? "animate-spin" : ""}`} aria-hidden="true" />
           </Button>
@@ -175,6 +176,15 @@ export default function AdaptationOutlookCard({ athleteId }) {
       </CardHeader>
 
       <CardContent className="space-y-4">
+        {stale && !loading && !gated && (
+          <div role="status" className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs leading-relaxed text-foreground">This reading ends {record.as_of}. It may not include your latest recorded training or recovery data.</p>
+            <Button size="sm" variant="outline" className="min-h-10 shrink-0" onClick={() => build(true)} disabled={building}>
+              {building ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />}
+              Refresh evidence
+            </Button>
+          </div>
+        )}
         {loading ? (
           <div className="space-y-2" role="status">
             <div className="h-3 w-2/3 animate-pulse rounded bg-muted" />
