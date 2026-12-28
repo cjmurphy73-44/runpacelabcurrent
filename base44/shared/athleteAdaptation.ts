@@ -164,9 +164,11 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     const readiness = weekMetrics.map((m) => m?.readiness_score).filter(finite);
     const hrv = weekMetrics.map((m) => m?.hrv).filter(finite);
     const restingHr = weekMetrics.map((m) => m?.resting_hr).filter(finite);
-    const recoveryDays = weekMetrics.filter(
-      (m) => finite(m?.readiness_score) || finite(m?.hrv) || finite(m?.resting_hr) || finite(m?.sleep_duration_hours),
-    ).length;
+    // Coverage is measured in distinct calendar days, not row count. Duplicate
+    // provider/import rows on one date must not manufacture recovery coverage.
+    const recoveryDays = new Set(weekMetrics
+      .filter((m) => finite(m?.readiness_score) || finite(m?.hrv) || finite(m?.resting_hr) || finite(m?.sleep_duration_hours))
+      .map((m) => m.date)).size;
     const weekPlan = planRows.filter((row) => typeof row?.date === 'string' && row.date >= start && row.date <= end);
     return {
       week_start: start,
@@ -422,10 +424,12 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     const hrv = rows.map((row) => row?.hrv).filter(finite);
     const restingHr = rows.map((row) => row?.resting_hr).filter(finite);
     const sleep = rows.map((row) => row?.sleep_duration_hours).filter(finite);
+    const coveredDates = new Set(rows
+      .filter((row) => finite(row?.readiness_score) || finite(row?.hrv) || finite(row?.resting_hr) || finite(row?.sleep_duration_hours))
+      .map((row) => row.date));
     return {
-      days: rows.filter(
-        (row) => finite(row?.readiness_score) || finite(row?.hrv) || finite(row?.resting_hr) || finite(row?.sleep_duration_hours),
-      ).length,
+      // Multiple imported records for one day count as one covered day.
+      days: coveredDates.size,
       readiness: readiness.length ? round(mean(readiness), 0) : null,
       hrv: hrv.length ? round(median(hrv), 0) : null,
       resting_hr: restingHr.length ? round(median(restingHr), 0) : null,
