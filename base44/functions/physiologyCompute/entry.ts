@@ -11,7 +11,7 @@
 // Computes:
 //   - holistic readiness score + components (HRV/sleep/RHR/TSB blended against
 //     a 14-day rolling baseline)
-//   - VDOT estimate from the athlete's strongest recent qualifying race
+//   - VDOT estimate from recent running activity (race status is not currently recorded)
 //   - Daniels training paces (E/M/T/I/R) from VDOT
 //   - running threshold pace reconciled from recent threshold-intensity runs
 //
@@ -20,7 +20,7 @@
 
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { computeHolisticReadiness, computeBaseline } from '../../shared/readiness.ts';
-import { calculateVDOT, getTrainingPaces, getEquivalentTimes, danielsThresholdMs, formatPaceFromMs } from '../../shared/vdot.ts';
+import { getTrainingPaces, getEquivalentTimes, formatPaceFromMs } from '../../shared/vdot.ts';
 import { deriveRunningThresholdPace } from '../../shared/thresholdPace.ts';
 import { getOwnedAthlete } from '../../shared/ownership.ts';
 import { countRecoverySignals } from '../../shared/readinessEvidence.ts';
