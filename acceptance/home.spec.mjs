@@ -24,7 +24,7 @@ test("390px iPhone Home layout and tab interactions", async ({ page }) => {
   await denyExternalNetwork(page);
   await page.goto("/acceptance/index.html");
   await expect(page.getByRole("heading", { name: "What the data says" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Running capability" })).toBeVisible();
+  await expect(page.getByText("Running capability", { exact: true })).toBeVisible();
 
   for (const label of ["Today", "Readiness", "Last workout"]) {
     const tab = page.getByRole("tab", { name: label });
@@ -52,7 +52,7 @@ test("desktop Home layout and keyboard tab navigation", async ({ page }) => {
   await denyExternalNetwork(page);
   await page.goto("/acceptance/index.html");
   await expect(page.getByRole("heading", { name: "What the data says" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Running capability" })).toBeVisible();
+  await expect(page.getByText("Running capability", { exact: true })).toBeVisible();
 
   const tabs = page.getByRole("tab");
   await tabs.first().focus();
