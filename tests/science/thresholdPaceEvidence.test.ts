@@ -26,7 +26,6 @@ describe('running threshold evidence date eligibility', () => {
     }], 50, null, 170);
     expect(result.observedRunCount).toBe(0);
   });
-});
 
   it('rejects non-finite duration and distance values from observed threshold evidence', () => {
     const recent = new Date().toISOString();
@@ -43,3 +42,4 @@ describe('running threshold evidence date eligibility', () => {
     expect(result.paceMs).toBeNull();
     expect(result.source).toBe('Set VDOT or a baseline');
   });
+});
