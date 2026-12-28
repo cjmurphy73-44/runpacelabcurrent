@@ -161,8 +161,10 @@ function computeReadiness(today, history) {
 function computeVdotFromSessions(sessions, athlete) {
   const recent = (sessions || []).filter((s) => {
     if (!s.date) return false;
-    const ageDays = (Date.now() - Date.parse(s.date)) / 86400000;
-    return ageDays <= 180; // last ~6 months
+    const timestamp = Date.parse(s.date);
+    if (!Number.isFinite(timestamp)) return false;
+    const ageDays = (Date.now() - timestamp) / 86400000;
+    return ageDays >= 0 && ageDays <= 180; // last ~6 months; exclude future-dated rows
   });
 
   let bestVdot = null;
@@ -175,7 +177,7 @@ function computeVdotFromSessions(sessions, athlete) {
     if (!s.sport || !s.sport.toLowerCase().startsWith('run')) continue;
     const durS = s.duration_seconds ?? (s.duration_minutes ? s.duration_minutes * 60 : 0);
     const distM = s.distance_km ? s.distance_km * 1000 : 0;
-    if (!durS || durS < 180 || distM < 1200) continue; // Daniels requires >= 3 min, >= 1200 m
+    if (!Number.isFinite(durS) || !Number.isFinite(distM) || durS < 180 || distM < 1200) continue; // Daniels requires >= 3 min, >= 1200 m
     try {
       const vdot = calculateVDOT(durS, distM);
       if (vdot > 0 && (bestVdot == null || vdot > bestVdot)) {
