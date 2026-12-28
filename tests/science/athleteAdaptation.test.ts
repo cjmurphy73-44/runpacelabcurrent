@@ -339,3 +339,61 @@ describe('continuity and briefing handoff', () => {
     expect(block.provenance_legend.measured).toContain('stream-verified');
   });
 });
+
+describe('recovery evidence uses distinct calendar days', () => {
+  it('does not let duplicate same-day rows satisfy the four-day coverage minimum', () => {
+    const recent = ['2026-12-08', '2026-12-07', '2026-12-06'].flatMap((date) =>
+      Array.from({ length: 3 }, () => ({ date, readiness_score: 60 })),
+    );
+    const prior = Array.from({ length: 6 }, (_, index) => ({
+      date: addDays(AS_OF, -(index + 15)),
+      readiness_score: 60,
+    }));
+    const block = build({ metrics: [...recent, ...prior] });
+    expect(block.recovery.days_recent).toBe(3);
+    expect(block.recovery.available).toBe(false);
+    expect(block.recovery.pace).toBe('unknown');
+  });
+
+  it('gives each calendar day one vote even when duplicate readings disagree', () => {
+    const recent = [
+      { date: '2026-12-08', readiness_score: 40 },
+      { date: '2026-12-08', readiness_score: 80 },
+      { date: '2026-12-07', readiness_score: 60 },
+      { date: '2026-12-06', readiness_score: 60 },
+      { date: '2026-12-05', readiness_score: 60 },
+    ];
+    const prior = Array.from({ length: 6 }, (_, index) => ({
+      date: addDays(AS_OF, -(index + 15)),
+      readiness_score: 60,
+    }));
+    const block = build({ metrics: [...recent, ...prior] });
+    expect(block.recovery.days_recent).toBe(4);
+    expect(block.recovery.readiness_recent).toBe(60);
+    expect(block.recovery.readiness_delta).toBe(0);
+    expect(block.recovery.pace).toBe('keeping_pace');
+  });
+
+  it('deduplicates each metric independently when some daily rows are partial', () => {
+    const recent = [
+      { date: '2026-12-08', hrv: 40 },
+      { date: '2026-12-08', sleep_duration_hours: 7 },
+      { date: '2026-12-07', readiness_score: 60 },
+      { date: '2026-12-06', resting_hr: 48 },
+      { date: '2026-12-05', readiness_score: 60 },
+    ];
+    const prior = Array.from({ length: 6 }, (_, index) => ({
+      date: addDays(AS_OF, -(index + 15)),
+      readiness_score: 60,
+      hrv: 40,
+      resting_hr: 48,
+      sleep_duration_hours: 7,
+    }));
+    const block = build({ metrics: [...recent, ...prior] });
+    expect(block.recovery.days_recent).toBe(4);
+    expect(block.recovery.readiness_recent).toBe(60);
+    expect(block.recovery.hrv_recent).toBe(40);
+    expect(block.recovery.resting_hr_recent).toBe(48);
+    expect(block.recovery.sleep_recent).toBe(7);
+  });
+});
