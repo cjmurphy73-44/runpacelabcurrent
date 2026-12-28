@@ -13,9 +13,18 @@ const athlete = {
   functional_threshold_pace_ms: 4.2,
 };
 
+function dateKey(offsetDays = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 const workouts = [
-  { id: "run-1", date: "2026-12-27", sport: "running", duration_minutes: 42, distance_km: 8.1, load_source: "stream" },
-  { id: "ride-1", date: "2026-12-26", sport: "cycling", duration_minutes: 55, distance_km: 24.2, load_source: "summary" },
+  { id: "run-1", date: dateKey(-1), sport: "running", duration_minutes: 42, distance_km: 8.1, load_source: "stream" },
+  { id: "ride-1", date: dateKey(-2), sport: "cycling", duration_minutes: 55, distance_km: 24.2, load_source: "summary" },
 ];
 
 function AcceptanceApp() {
