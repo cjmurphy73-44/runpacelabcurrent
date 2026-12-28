@@ -418,14 +418,40 @@ export function buildAdaptationBlock(input: AdaptationInput) {
         row.date <= addDays(asOf, -toDays) &&
         row.date <= asOf,
     );
-    const readiness = rows.map((row) => row?.readiness_score).filter(finite);
-    const hrv = rows.map((row) => row?.hrv).filter(finite);
-    const restingHr = rows.map((row) => row?.resting_hr).filter(finite);
-    const sleep = rows.map((row) => row?.sleep_duration_hours).filter(finite);
+
+    // A provider retry or a second source can leave more than one row for a
+    // calendar day. Coverage is distinct days, not row count, and a duplicate
+    // must not give that day extra weight in the readiness comparison.
+    const byDay = new Map<string, any[]>();
+    for (const row of rows) {
+      const dayRows = byDay.get(row.date) ?? [];
+      dayRows.push(row);
+      byDay.set(row.date, dayRows);
+    }
+    const daily = [...byDay.entries()].map(([date, dayRows]) => {
+      const valuesFor = (key: string) => dayRows
+        .map((row) => row?.[key])
+        .filter(finite);
+      const dailyMedian = (key: string) => {
+        const values = valuesFor(key);
+        return values.length ? median(values) : null;
+      };
+      return {
+        date,
+        readiness: dailyMedian('readiness_score'),
+        hrv: dailyMedian('hrv'),
+        resting_hr: dailyMedian('resting_hr'),
+        sleep: dailyMedian('sleep_duration_hours'),
+      };
+    });
+    const valuesFor = (key: 'readiness' | 'hrv' | 'resting_hr' | 'sleep') =>
+      daily.map((row) => row[key]).filter(finite);
+    const readiness = valuesFor('readiness');
+    const hrv = valuesFor('hrv');
+    const restingHr = valuesFor('resting_hr');
+    const sleep = valuesFor('sleep');
     return {
-      days: rows.filter(
-        (row) => finite(row?.readiness_score) || finite(row?.hrv) || finite(row?.resting_hr) || finite(row?.sleep_duration_hours),
-      ).length,
+      days: daily.length,
       readiness: readiness.length ? round(mean(readiness), 0) : null,
       hrv: hrv.length ? round(median(hrv), 0) : null,
       resting_hr: restingHr.length ? round(median(restingHr), 0) : null,
