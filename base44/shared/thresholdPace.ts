@@ -44,7 +44,11 @@ function sessionPaceMs(s) {
 
 export function deriveRunningThresholdPace(sessions, vdot, storedFtpMs, lactateThresholdHr) {
   const baseline = danielsThresholdMs(vdot);
-  const recent = (sessions || []).filter((s) => dayAge(s.date) <= WINDOW_DAYS);
+  // Future-dated activities are ingestion/data-quality anomalies, not current evidence.
+  const recent = (sessions || []).filter((s) => {
+    const age = dayAge(s?.date);
+    return Number.isFinite(age) && age >= 0 && age <= WINDOW_DAYS;
+  });
   const runs = recent.filter((s) => isRun(s.sport));
   const observed = runs
     .map((s) => {
