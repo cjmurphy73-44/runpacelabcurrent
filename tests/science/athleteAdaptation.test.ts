@@ -253,6 +253,19 @@ describe('load structure and recovery', () => {
     expect(dense.load.strain).not.toBeNull();
   });
 
+  it('counts distinct recovery dates rather than duplicate rows as coverage', () => {
+    const duplicateSameDay = Array.from({ length: 6 }, () => ({
+      date: addDays(AS_OF, -1),
+      readiness_score: 58,
+      hrv: 52,
+    }));
+    const block = build({ metrics: duplicateSameDay });
+    expect(block.recovery.days_recent).toBe(1);
+    expect(block.recovery.available).toBe(false);
+    expect(block.recovery.pace).toBe('unknown');
+    expect(block.evidence_gaps.some((gap: string) => gap.includes('recorded on 1 of the last 14 days'))).toBe(true);
+  });
+
   it('reports recovery lagging only when load rose and readiness fell', () => {
     const heavy = Array.from({ length: 4 }, (_, index) =>
       session(addDays(weekBack(index + 1), 2), { session_trimp: 100 }),
