@@ -23,7 +23,7 @@ test("390px iPhone Home layout and tab interactions", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await denyExternalNetwork(page);
   await page.goto("/acceptance/index.html");
-  await expect(page.getByRole("heading", { name: "What the data says" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Today at a glance" })).toBeVisible();
   await expect(page.getByText("Running capability", { exact: true })).toBeVisible();
   await expect(page.getByText("Runs · 42 days")).toBeVisible();
   await expect(page.getByText("Rides · 42 days")).toBeVisible();
@@ -54,7 +54,7 @@ test("desktop Home layout and keyboard tab navigation", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await denyExternalNetwork(page);
   await page.goto("/acceptance/index.html");
-  await expect(page.getByRole("heading", { name: "What the data says" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Today at a glance" })).toBeVisible();
   await expect(page.getByText("Running capability", { exact: true })).toBeVisible();
   await expect(page.getByText("Runs · 42 days")).toBeVisible();
   await expect(page.getByText("Rides · 42 days")).toBeVisible();
