@@ -68,7 +68,7 @@ describe("Home daily training workspace", () => {
     const oldRun = { ...workout, id: "historical-run", date: "2026-09-20", sport: "running", distance_km: 8 };
     mount([workout, oldRun]);
     await screen.findByRole("heading", { name: "running" });
-    expect(screen.getByRole("heading", { name: "What the data says" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Today at a glance" })).toBeTruthy();
     expect(screen.getByText("Running capability")).toBeTruthy();
     expect(screen.getByText("Current pace unverified")).toBeTruthy();
     expect(screen.getByText(/Last recorded run was/)).toBeTruthy();
