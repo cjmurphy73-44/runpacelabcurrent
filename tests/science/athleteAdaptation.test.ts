@@ -284,6 +284,31 @@ describe('load structure and recovery', () => {
     expect(block.recovery.sleep_recent).toBe(7.5);
   });
 
+  it('uses one daily value per date in weekly recovery summaries and rest coverage', () => {
+    const weekStart = weekBack(1);
+    const duplicateRows = [40, 80, 40, 80].map((readiness_score) => ({
+      date: addDays(weekStart, 1),
+      readiness_score,
+      hrv: 50,
+      resting_hr: 48,
+      sleep_duration_hours: 7,
+      confirmed_rest: true,
+    }));
+    const metrics = [
+      ...duplicateRows,
+      { date: addDays(weekStart, 2), readiness_score: 60, hrv: 52, resting_hr: 49, sleep_duration_hours: 8 },
+      { date: addDays(weekStart, 3), readiness_score: 70, hrv: 54, resting_hr: 50, sleep_duration_hours: 7 },
+      { date: addDays(weekStart, 4), readiness_score: 80, hrv: 56, resting_hr: 51, sleep_duration_hours: 8 },
+    ];
+    const block = build({ metrics });
+    const week = block.weeks.find((row: any) => row.week_start === weekStart);
+    expect(week.readiness_avg).toBe(68);
+    expect(week.hrv_avg).toBe(53);
+    expect(week.resting_hr_avg).toBe(50);
+    expect(week.recovery_days).toBe(4);
+    expect(week.rest_days).toBe(1);
+  });
+
   it('reports recovery lagging only when load rose and readiness fell', () => {
     const heavy = Array.from({ length: 4 }, (_, index) =>
       session(addDays(weekBack(index + 1), 2), { session_trimp: 100 }),
