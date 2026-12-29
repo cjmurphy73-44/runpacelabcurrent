@@ -309,6 +309,20 @@ describe('load structure and recovery', () => {
     expect(week.rest_days).toBe(1);
   });
 
+  it('excludes future and malformed recovery dates from weekly and current summaries', () => {
+    const metrics = [
+      { date: addDays(AS_OF, -1), readiness_score: 60, hrv: 50 },
+      { date: addDays(AS_OF, 1), readiness_score: 10, hrv: 20 },
+      { date: '2026-02-30', readiness_score: 5, hrv: 10 },
+    ];
+    const block = build({ metrics });
+    const currentWeek = block.weeks.find((row: any) => row.week_start === WEEK0);
+    expect(currentWeek.recovery_days).toBe(1);
+    expect(currentWeek.readiness_avg).toBe(60);
+    expect(block.recovery.days_recent).toBe(1);
+    expect(block.recovery.readiness_recent).toBe(60);
+  });
+
   it('reports recovery lagging only when load rose and readiness fell', () => {
     const heavy = Array.from({ length: 4 }, (_, index) =>
       session(addDays(weekBack(index + 1), 2), { session_trimp: 100 }),
