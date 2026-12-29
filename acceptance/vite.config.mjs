@@ -1,6 +1,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { mergeConfig } from "vite";
+import tailwindcss from "tailwindcss";
+import autoprefixer from "autoprefixer";
 import appConfig from "../vite.config.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -16,6 +18,13 @@ const replacements = new Map([
 
 export default mergeConfig(appConfig, {
   root,
+  // Playwright starts Vite from acceptance/. Pin the Tailwind config so
+  // PostCSS resolves the app's theme tokens from the repository root.
+  css: {
+    postcss: {
+      plugins: [tailwindcss({ config: path.resolve(root, "tailwind.config.js") }), autoprefixer()],
+    },
+  },
   plugins: [{
     name: "tpl-fixture-only-module-replacements",
     enforce: "pre",
