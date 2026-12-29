@@ -161,14 +161,37 @@ export function buildAdaptationBlock(input: AdaptationInput) {
         minutesCount += 1;
       }
     }
-    const readiness = weekMetrics.map((m) => m?.readiness_score).filter(finite);
-    const hrv = weekMetrics.map((m) => m?.hrv).filter(finite);
-    const restingHr = weekMetrics.map((m) => m?.resting_hr).filter(finite);
-    // Coverage is measured in distinct calendar days, not row count. Duplicate
-    // provider/import rows on one date must not manufacture recovery coverage.
-    const recoveryDays = new Set(weekMetrics
-      .filter((m) => finite(m?.readiness_score) || finite(m?.hrv) || finite(m?.resting_hr) || finite(m?.sleep_duration_hours))
-      .map((m) => m.date)).size;
+    // Collapse duplicate provider/import rows before deriving weekly recovery
+    // summaries. Coverage, averages and medians must all use the same day-level
+    // evidence so a chatty provider cannot overweight one calendar date.
+    const metricsByDate = new Map<string, any[]>();
+    for (const metric of weekMetrics) {
+      const dayRows = metricsByDate.get(metric.date) ?? [];
+      dayRows.push(metric);
+      metricsByDate.set(metric.date, dayRows);
+    }
+    const dailyMetrics = [...metricsByDate.values()].map((dayRows) => {
+      const dayMedian = (key: string) => {
+        const values = dayRows.map((row) => row?.[key]).filter(finite);
+        return values.length ? median(values) : null;
+      };
+      return {
+        readiness: dayMedian('readiness_score'),
+        hrv: dayMedian('hrv'),
+        resting_hr: dayMedian('resting_hr'),
+        sleep: dayMedian('sleep_duration_hours'),
+        confirmed_rest: dayRows.some((row) => row?.confirmed_rest === true),
+      };
+    });
+    const dailyValues = (key: 'readiness' | 'hrv' | 'resting_hr' | 'sleep') =>
+      dailyMetrics.map((day) => day[key]).filter(finite);
+    const readiness = dailyValues('readiness');
+    const hrv = dailyValues('hrv');
+    const restingHr = dailyValues('resting_hr');
+    const recoveryDays = dailyMetrics.filter((day) =>
+      finite(day.readiness) || finite(day.hrv) || finite(day.resting_hr) || finite(day.sleep),
+    ).length;
+    const restDays = dailyMetrics.filter((day) => day.confirmed_rest).length;
     const weekPlan = planRows.filter((row) => typeof row?.date === 'string' && row.date >= start && row.date <= end);
     return {
       week_start: start,
@@ -184,7 +207,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
       hrv_avg: hrv.length ? round(median(hrv), 0) : null,
       resting_hr_avg: restingHr.length ? round(median(restingHr), 0) : null,
       recovery_days: recoveryDays,
-      rest_days: weekMetrics.filter((m) => m?.confirmed_rest === true).length,
+      rest_days: restDays,
       planned: weekPlan.filter((row) => row?.status !== 'pending').length,
       completed: weekPlan.filter((row) => row?.status === 'completed').length,
       partial_completed: weekPlan.filter((row) => row?.status === 'partial').length,
