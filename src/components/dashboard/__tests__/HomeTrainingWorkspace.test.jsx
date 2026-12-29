@@ -159,10 +159,12 @@ describe("Home daily training workspace", () => {
     expect(screen.queryByText("No active coach hold.")).toBeNull();
   });
 
-  it("offers watch connection instead of an interpretation when history is empty", async () => {
+  it("does not label a missing session as a planned rest day", async () => {
     base44.entities.TrainingPlanSession.filter.mockResolvedValue([]);
     mount([]);
-    expect(await screen.findByText("Rest Day")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "No session recorded for today" })).toBeTruthy();
+    expect(screen.getByText(/check your plan before treating this as a planned rest day/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Check plan" })).toBeTruthy();
     selectTab("Last workout");
     expect(screen.getByText("No saved workouts yet")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Review last workout/ })).toBeNull();
@@ -170,3 +172,13 @@ describe("Home daily training workspace", () => {
     expect(screen.getByRole("heading", { name: "settings destination" })).toBeTruthy();
   });
 });
+
+
+  it("explains when no active training plan is linked", async () => {
+    base44.entities.TrainingPlanSession.filter.mockResolvedValue([]);
+    base44.entities.TrainingPlan.filter.mockResolvedValue([]);
+    mount([]);
+    expect(await screen.findByRole("heading", { name: "No active training plan" })).toBeTruthy();
+    expect(screen.getByText(/There isn't an active plan linked to your account yet/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View training plans" })).toBeTruthy();
+  });
