@@ -15,7 +15,8 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: "npx vite --config acceptance/vite.config.mjs --host 127.0.0.1 --port 4178 --strictPort",
+    // Playwright resolves webServer commands from this config's directory.
+    command: "npx vite --config vite.config.mjs --host 127.0.0.1 --port 4178 --strictPort",
     url: "http://127.0.0.1:4178/acceptance/index.html",
     reuseExistingServer: !process.env.CI,
     timeout: 120000,
