@@ -415,25 +415,45 @@ export function buildAdaptationBlock(input: AdaptationInput) {
   const recoveryWindow = (fromDays: number, toDays: number) => {
     const rows = metrics.filter(
       (row) =>
-        typeof row?.date === 'string' &&
+        isCalendarDate(row?.date) &&
         row.date > addDays(asOf, -fromDays) &&
         row.date <= addDays(asOf, -toDays) &&
         row.date <= asOf,
     );
-    const readiness = rows.map((row) => row?.readiness_score).filter(finite);
-    const hrv = rows.map((row) => row?.hrv).filter(finite);
-    const restingHr = rows.map((row) => row?.resting_hr).filter(finite);
-    const sleep = rows.map((row) => row?.sleep_duration_hours).filter(finite);
-    const coveredDates = new Set(rows
-      .filter((row) => finite(row?.readiness_score) || finite(row?.hrv) || finite(row?.resting_hr) || finite(row?.sleep_duration_hours))
-      .map((row) => row.date));
+
+    // Collapse provider/import duplicates to one robust daily value per signal.
+    // Otherwise a device that emits several rows on one date can overweight that
+    // date in the window average/median even though coverage correctly counts days.
+    const rowsByDate = new Map<string, any[]>();
+    for (const row of rows) {
+      const dayRows = rowsByDate.get(row.date) ?? [];
+      dayRows.push(row);
+      rowsByDate.set(row.date, dayRows);
+    }
+    const daily = [...rowsByDate.values()].map((dayRows) => {
+      const values = (key: string) => dayRows.map((row) => row?.[key]).filter(finite);
+      const dayMedian = (key: string) => {
+        const samples = values(key);
+        return samples.length ? median(samples) : null;
+      };
+      return {
+        readiness: dayMedian('readiness_score'),
+        hrv: dayMedian('hrv'),
+        resting_hr: dayMedian('resting_hr'),
+        sleep: dayMedian('sleep_duration_hours'),
+      };
+    });
+    const values = (key: 'readiness' | 'hrv' | 'resting_hr' | 'sleep') =>
+      daily.map((day) => day[key]).filter(finite);
+
     return {
-      // Multiple imported records for one day count as one covered day.
-      days: coveredDates.size,
-      readiness: readiness.length ? round(mean(readiness), 0) : null,
-      hrv: hrv.length ? round(median(hrv), 0) : null,
-      resting_hr: restingHr.length ? round(median(restingHr), 0) : null,
-      sleep: sleep.length ? round(mean(sleep)) : null,
+      days: daily.filter((day) =>
+        finite(day.readiness) || finite(day.hrv) || finite(day.resting_hr) || finite(day.sleep),
+      ).length,
+      readiness: values('readiness').length ? round(mean(values('readiness')), 0) : null,
+      hrv: values('hrv').length ? round(median(values('hrv')), 0) : null,
+      resting_hr: values('resting_hr').length ? round(median(values('resting_hr')), 0) : null,
+      sleep: values('sleep').length ? round(mean(values('sleep'))) : null,
     };
   };
   const recoveryRecent = recoveryWindow(14, 0);
