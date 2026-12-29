@@ -6,12 +6,33 @@ import { localCalendarAge } from './localActivityDay.js';
  * Session load and sport classification are retained as recorded, not inferred.
  */
 export function buildTodayDecision({ dailyMetrics = [], workouts = [], athlete = {}, now = Date.now() } = {}) {
-  const metrics = (Array.isArray(dailyMetrics) ? dailyMetrics : [])
-    .map((metric) => ({ metric, age: localCalendarAge(metric?.date, now) }))
-    .filter(({ age }) => age !== null)
+  const metricsByDate = new Map();
+  for (const metric of Array.isArray(dailyMetrics) ? dailyMetrics : []) {
+    const age = localCalendarAge(metric?.date, now);
+    if (age === null) continue;
+    const rows = metricsByDate.get(metric.date) ?? [];
+    rows.push(metric);
+    metricsByDate.set(metric.date, rows);
+  }
+  const dailyMetricsByDate = [...metricsByDate.entries()]
+    .map(([date, rows]) => {
+      const dailyMedian = (key) => {
+        const values = rows.map((row) => row?.[key]).filter((value) =>
+          typeof value === 'number' && Number.isFinite(value),
+        ).sort((a, b) => a - b);
+        if (!values.length) return null;
+        const middle = Math.floor(values.length / 2);
+        return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+      };
+      return {
+        date,
+        age: localCalendarAge(date, now),
+        readiness_score: dailyMedian('readiness_score'),
+      };
+    })
     .sort((a, b) => a.age - b.age);
-  const latest = metrics[0] || null;
-  const latestMetric = latest?.metric ?? null;
+  const latest = dailyMetricsByDate[0] || null;
+  const latestMetric = latest;
   const ageDays = latest?.age ?? null;
   const timely = ageDays !== null && ageDays >= 0 && ageDays <= 2;
   const score = timely && typeof latestMetric.readiness_score === 'number'
