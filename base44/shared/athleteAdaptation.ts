@@ -128,6 +128,9 @@ export function buildAdaptationBlock(input: AdaptationInput) {
   const planRows = Array.isArray(input.planSessions) ? input.planSessions : [];
   const syntheses = Array.isArray(input.syntheses) ? input.syntheses : [];
   const validSessions = sessions.filter((row) => isCalendarDate(row?.date) && row.date <= asOf);
+  // Recovery observations are historical evidence too. Reject malformed and
+  // future-dated rows before weekly buckets or current-state summaries can see them.
+  const validMetrics = metrics.filter((row) => isCalendarDate(row?.date) && row.date <= asOf);
 
   const currentWeekStart = weekStartOf(asOf);
   const weekStarts: string[] = [];
@@ -142,7 +145,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
   const buckets = weekStarts.map((start) => {
     const end = addDays(start, 6);
     const rows = validSessions.filter((row) => row.date >= start && row.date <= end);
-    const weekMetrics = metrics.filter((m) => typeof m?.date === 'string' && m.date >= start && m.date <= end);
+    const weekMetrics = validMetrics.filter((m) => m.date >= start && m.date <= end);
     let load = 0;
     let loadCount = 0;
     let verifiedLoad = 0;
@@ -322,8 +325,8 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     ? monotonyOf(latestMonotonyWeek.daily_load, latestMonotonyWeek.training_days + latestMonotonyWeek.rest_days)
     : { monotony: null, strain: null, reason: 'too_few_recorded_days' as const };
 
-  const formRows = metrics
-    .filter((row) => typeof row?.date === 'string' && row.date <= asOf && finite(row?.calculated_ctl))
+  const formRows = validMetrics
+    .filter((row) => finite(row?.calculated_ctl))
     .sort((a, b) => (a.date < b.date ? 1 : -1));
   const formRow = formRows.find((row) => (row.calculated_ctl as number) > 0) ?? formRows[0] ?? null;
   const ctl = formRow && finite(formRow.calculated_ctl) ? round(formRow.calculated_ctl, 0) : null;
@@ -436,12 +439,8 @@ export function buildAdaptationBlock(input: AdaptationInput) {
 
   // ---- recovery ----------------------------------------------------------
   const recoveryWindow = (fromDays: number, toDays: number) => {
-    const rows = metrics.filter(
-      (row) =>
-        isCalendarDate(row?.date) &&
-        row.date > addDays(asOf, -fromDays) &&
-        row.date <= addDays(asOf, -toDays) &&
-        row.date <= asOf,
+    const rows = validMetrics.filter(
+      (row) => row.date > addDays(asOf, -fromDays) && row.date <= addDays(asOf, -toDays),
     );
 
     // Collapse provider/import duplicates to one robust daily value per signal.
