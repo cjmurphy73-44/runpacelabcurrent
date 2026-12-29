@@ -6,6 +6,7 @@ import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { useFitness } from "@/context/FitnessContext";
 import { CheckCircle2, Moon, AlertTriangle } from "lucide-react";
 import moment from "moment";
+import { Link } from "react-router-dom";
 import { useCoachInjurySignal } from "@/hooks/useCoachInjurySignal";
 import CoachHoldCard from "@/components/dashboard/CoachHoldCard";
 
@@ -80,7 +81,11 @@ export default function TodaySessionCard({ athleteId }) {
             <AlertDescription>We couldn't load your planned session. This is not confirmation of a rest day; check your plan again shortly.</AlertDescription>
           </Alert>
         ) : session === undefined ? (
-          <p className="text-sm text-muted-foreground">Loading...</p>
+          <div className="space-y-2" role="status" aria-live="polite">
+            <div className="h-5 w-32 animate-pulse rounded bg-muted" />
+            <div className="h-4 w-48 animate-pulse rounded bg-muted" />
+            <span className="sr-only">Loading today's planned session</span>
+          </div>
         ) : session && !runOnHold ? (
           <div className="space-y-3">
             <div className="flex items-center gap-2 flex-wrap">
@@ -114,12 +119,21 @@ export default function TodaySessionCard({ athleteId }) {
             {session.rationale_text && <p className="text-sm text-muted-foreground">{session.rationale_text}</p>}
           </div>
         ) : !session ? (
-          <div className="flex items-center gap-3 py-2">
-            <Moon className="w-8 h-8 text-primary" />
-            <div>
-              <p className="font-heading font-bold text-lg">Rest Day</p>
-              <p className="text-sm text-muted-foreground">No session scheduled, focus on recovery.</p>
+          <div className="flex flex-col gap-3 rounded-lg bg-muted/40 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <Moon aria-hidden="true" className="mt-0.5 h-7 w-7 shrink-0 text-muted-foreground" />
+              <div className="min-w-0">
+                <p className="font-heading text-lg font-bold">{plan ? "No session recorded for today" : "No active training plan"}</p>
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  {plan
+                    ? "We couldn't find a session assigned to today. Check your plan before treating this as a planned rest day."
+                    : "There isn't an active plan linked to your account yet. Your training schedule will appear here once a plan is active."}
+                </p>
+              </div>
             </div>
+            <Link to="/plan" className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-md border border-border bg-background px-4 py-2 text-sm font-semibold hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+              {plan ? "Check plan" : "View training plans"}
+            </Link>
           </div>
         ) : null}
 
