@@ -65,7 +65,7 @@ describe('athlete-facing Today decision briefing', () => {
     expect(workspace.indexOf('Daily decision summary')).toBeLessThan(workspace.indexOf('<Tabs value={tab}'));
     expect(ui).toContain('grid-cols-1 gap-3 md:grid-cols-3');
     expect(ui).toContain('min-h-11');
-    expect(ui).toContain('Not injury clearance');
+    expect(ui).toContain('Training context, not injury clearance');
     expect(ui).toContain('to="/plan"');
     expect(ui).not.toMatch(/AthleteProfile\.update|updateAthleteProfile|auth\.updateMe/);
   });
