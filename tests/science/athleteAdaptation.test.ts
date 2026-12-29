@@ -266,6 +266,24 @@ describe('load structure and recovery', () => {
     expect(block.evidence_gaps.some((gap: string) => gap.includes('recorded on 1 of the last 14 days'))).toBe(true);
   });
 
+  it('collapses duplicate same-day recovery rows before calculating window averages', () => {
+    const metrics = [
+      ...[40, 80, 40, 80].map((readiness_score) => ({
+        date: addDays(AS_OF, -1), readiness_score, hrv: 50, resting_hr: 48, sleep_duration_hours: 7,
+      })),
+      { date: addDays(AS_OF, -2), readiness_score: 60, hrv: 52, resting_hr: 49, sleep_duration_hours: 8 },
+      { date: addDays(AS_OF, -3), readiness_score: 70, hrv: 54, resting_hr: 50, sleep_duration_hours: 7 },
+      { date: addDays(AS_OF, -4), readiness_score: 80, hrv: 56, resting_hr: 51, sleep_duration_hours: 8 },
+    ];
+    const block = build({ metrics });
+    // The four duplicate rows on day one collapse to one daily median (60).
+    expect(block.recovery.days_recent).toBe(4);
+    expect(block.recovery.readiness_recent).toBe(68);
+    expect(block.recovery.hrv_recent).toBe(53);
+    expect(block.recovery.resting_hr_recent).toBe(50);
+    expect(block.recovery.sleep_recent).toBe(7.5);
+  });
+
   it('reports recovery lagging only when load rose and readiness fell', () => {
     const heavy = Array.from({ length: 4 }, (_, index) =>
       session(addDays(weekBack(index + 1), 2), { session_trimp: 100 }),
