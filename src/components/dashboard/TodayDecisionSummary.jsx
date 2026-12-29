@@ -15,37 +15,47 @@ export default function TodayDecisionSummary({ athlete, workouts = [] }) {
     athlete, workouts, dailyMetrics: fitness.dailyMetrics,
   }), [athlete, workouts, fitness.dailyMetrics]);
 
+  const readinessFreshness = decision.score === null
+    ? 'No current score'
+    : decision.readinessAgeDays === 0
+      ? 'Recorded today'
+      : `Recorded ${decision.readinessAgeDays} days ago`;
+
   return (
     <section aria-labelledby="today-decision-heading" className="space-y-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Your training today</p>
-          <h2 id="today-decision-heading" className="font-heading text-xl font-semibold">What the data says</h2>
+          <h2 id="today-decision-heading" className="font-heading text-xl font-semibold">Today at a glance</h2>
         </div>
-        <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground w-fit">Not injury clearance</span>
+        <p className="text-xs text-muted-foreground">Training context, not injury clearance</p>
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <article className="rounded-lg border border-border bg-card p-4 min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            <HeartPulse aria-hidden="true" className="h-4 w-4" /> Recovery evidence
+        <article className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <HeartPulse aria-hidden="true" className="h-4 w-4" /> Recovery
+            </div>
+            <span className="rounded-full bg-muted px-2 py-1 text-[11px] font-medium text-muted-foreground">{readinessFreshness}</span>
           </div>
-          <h3 className="mt-2 text-lg font-semibold">{decision.readinessLabel}</h3>
+          <h3 className="mt-3 text-lg font-semibold leading-snug">{decision.readinessLabel}</h3>
           <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{decision.readinessDetail}</p>
         </article>
-        <article className="rounded-lg border border-border bg-card p-4 min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <article className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             <Scale aria-hidden="true" className="h-4 w-4" /> Training form
           </div>
-          <h3 className="mt-2 text-lg font-semibold">Recent load balance</h3>
+          <h3 className="mt-3 text-lg font-semibold leading-snug">Recent load balance</h3>
           <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{decision.formDetail}</p>
+          <p className="mt-3 text-xs text-muted-foreground">Based on training load, not recovery or injury status.</p>
         </article>
-        <article className="rounded-lg border border-border bg-card p-4 min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <article className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             <History aria-hidden="true" className="h-4 w-4" /> Latest activity
           </div>
-          <h3 className="mt-2 text-lg font-semibold capitalize break-words">{decision.lastWorkout.title}</h3>
+          <h3 className="mt-3 text-lg font-semibold leading-snug capitalize break-words">{decision.lastWorkout.title}</h3>
           <p className="mt-1 text-sm text-muted-foreground">{decision.lastWorkout.detail}</p>
-          {decision.lastWorkout.recorded && <p className="mt-2 text-xs text-muted-foreground">{decision.lastWorkout.loadEvidence}</p>}
+          {decision.lastWorkout.recorded && <p className="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">{decision.lastWorkout.loadEvidence}</p>}
         </article>
       </div>
       <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-4 sm:flex-row sm:items-center sm:justify-between">
