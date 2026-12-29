@@ -77,6 +77,14 @@ describe("Home daily training workspace", () => {
     expect(screen.getByRole("link", { name: /Explore race-based paces/ })).toBeTruthy();
     expect(base44.functions.invoke).not.toHaveBeenCalled();
   });
+  it("does not misreport a failed plan request as a rest day", async () => {
+    base44.entities.TrainingPlanSession.filter.mockRejectedValueOnce(new Error("synthetic unavailable"));
+    mount();
+    expect(await screen.findByRole("heading", { name: "Today's session unavailable" })).toBeTruthy();
+    expect(screen.queryByText("Rest Day")).toBeNull();
+    expect(screen.getByText(/not confirmation of a rest day/i)).toBeTruthy();
+  });
+
   it("switches to readiness in place and links to recovery", async () => {
     mount();
     await screen.findByRole("heading", { name: "running" });
