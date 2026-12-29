@@ -22,18 +22,30 @@ export default function TodaySessionCard({ athleteId }) {
   const injury = useCoachInjurySignal(athleteId);
   const [session, setSession] = useState(undefined);
   const [plan, setPlan] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     if (!athleteId) return;
+    let active = true;
+    setLoadError(false);
     (async () => {
-      const todayStr = moment().format("YYYY-MM-DD");
-      const [sessions, plans] = await Promise.all([
-        base44.entities.TrainingPlanSession.filter({ athlete_id: athleteId, date: todayStr }),
-        base44.entities.TrainingPlan.filter({ athlete_id: athleteId, status: "active" }, "-created_date", 1),
-      ]);
-      setSession(sessions?.[0] || null);
-      setPlan(plans?.[0] || null);
+      try {
+        const todayStr = moment().format("YYYY-MM-DD");
+        const [sessions, plans] = await Promise.all([
+          base44.entities.TrainingPlanSession.filter({ athlete_id: athleteId, date: todayStr }),
+          base44.entities.TrainingPlan.filter({ athlete_id: athleteId, status: "active" }, "-created_date", 1),
+        ]);
+        if (!active) return;
+        setSession(sessions?.[0] || null);
+        setPlan(plans?.[0] || null);
+      } catch {
+        if (!active) return;
+        setLoadError(true);
+        setSession(null);
+        setPlan(null);
+      }
     })();
+    return () => { active = false; };
   }, [athleteId]);
 
   const anomaly = detectAnomaly(biometricTelemetry);
@@ -61,7 +73,13 @@ export default function TodaySessionCard({ athleteId }) {
           }
         />
 
-        {session === undefined ? (
+        {loadError ? (
+          <Alert role="status">
+            <AlertTriangle className="w-4 h-4" />
+            <AlertTitle>Today's session unavailable</AlertTitle>
+            <AlertDescription>We couldn't load your planned session. This is not confirmation of a rest day; check your plan again shortly.</AlertDescription>
+          </Alert>
+        ) : session === undefined ? (
           <p className="text-sm text-muted-foreground">Loading...</p>
         ) : session && !runOnHold ? (
           <div className="space-y-3">
