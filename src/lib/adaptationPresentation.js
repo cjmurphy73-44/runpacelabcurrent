@@ -139,6 +139,37 @@ export function presentAdaptation(record) {
   };
 }
 
+
+const COVERAGE_LABELS = {
+  training: { label: 'Training history', detail: (item) => `${item.observed ?? 0} of ${item.required ?? 0} required weeks with recorded training.` },
+  performance: { label: 'Comparable performance', detail: (item) => `${item.observed_recent ?? 0} recent and ${item.observed_prior ?? 0} prior eligible sessions; ${item.reason === 'sport_mix_shift' ? 'sport mix changed between comparison blocks.' : item.reason === 'no_stream_sessions' ? 'no suitable stream-recorded sessions.' : item.reason === 'insufficient_sessions' ? 'not enough comparable sessions in both blocks.' : item.reason ? item.reason.replaceAll('_', ' ') + '.' : 'comparison available.'}` },
+  recovery: { label: 'Recovery data', detail: (item) => `${item.observed ?? 0} of ${item.required ?? 0} required days recorded in the ${item.window_days ?? 14}-day window.` },
+  adherence: { label: 'Plan adherence', detail: (item) => item.status === 'not_linked' ? 'No active plan is linked; completion is not assessed.' : `${item.observed ?? 0} settled planned sessions recorded; ${item.has_active_plan ? 'plan linked.' : 'no active plan currently linked.'}` },
+};
+const COVERAGE_STATUS = {
+  adequate: 'Adequate',
+  limited: 'Limited',
+  missing: 'Missing',
+  not_linked: 'Not linked',
+};
+
+export function presentEvidenceCoverage(coverage) {
+  if (!coverage || typeof coverage !== 'object') return [];
+  return Object.entries(COVERAGE_LABELS)
+    .filter(([key]) => coverage[key] && typeof coverage[key] === 'object')
+    .map(([key, config]) => {
+      const item = coverage[key];
+      const status = COVERAGE_STATUS[item.status] || 'Unknown';
+      return {
+        key,
+        label: config.label,
+        status,
+        detail: config.detail(item),
+        tone: item.status === 'adequate' ? 'success' : item.status === 'not_linked' ? 'muted' : 'warning',
+      };
+    });
+}
+
 export function signalValueLabel(signal) {
   if (signal.value === null || signal.value === undefined) return 'Not measured';
   if (signal.key === 'load' || signal.key === 'performance') {
