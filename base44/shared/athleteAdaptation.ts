@@ -540,8 +540,10 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     },
     performance: {
       status: performance.available ? 'adequate' : withEfficiency.length > 0 ? 'limited' : 'missing',
-      observed_recent: performance.sessions_recent,
-      observed_prior: performance.sessions_prior,
+      // Count eligible stream sessions in each window even when a sport-mix
+      // shift prevents a like-for-like performance comparison.
+      observed_recent: recentEff.length,
+      observed_prior: priorEff.length,
       required_per_block: 3,
       reason: performance.reason,
     },
