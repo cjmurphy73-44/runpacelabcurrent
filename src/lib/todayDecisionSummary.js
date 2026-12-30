@@ -18,7 +18,7 @@ export function buildTodayDecision({ dailyMetrics = [], workouts = [], athlete =
     .map(([date, rows]) => {
       const dailyMedian = (key) => {
         const values = rows.map((row) => row?.[key]).filter((value) =>
-          typeof value === 'number' && Number.isFinite(value),
+          typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100,
         ).sort((a, b) => a - b);
         if (!values.length) return null;
         const middle = Math.floor(values.length / 2);
@@ -30,6 +30,7 @@ export function buildTodayDecision({ dailyMetrics = [], workouts = [], athlete =
         readiness_score: dailyMedian('readiness_score'),
       };
     })
+    .filter((day) => day.readiness_score !== null)
     .sort((a, b) => a.age - b.age);
   const latest = dailyMetricsByDate[0] || null;
   const latestMetric = latest;
