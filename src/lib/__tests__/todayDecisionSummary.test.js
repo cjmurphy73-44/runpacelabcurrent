@@ -43,6 +43,19 @@ describe('athlete-facing Today decision briefing', () => {
     expect(v.readinessAgeDays).toBe(1);
   });
 
+  it('uses the newest valid readiness day when a newer recovery row has no score', () => {
+    const v = buildTodayDecision({
+      dailyMetrics: [
+        metric(1, 72),
+        { date: day(0), hrv: 49, resting_hr: 52 },
+        { date: day(0), readiness_score: 140 },
+      ],
+      now,
+    });
+    expect(v.score).toBe(72);
+    expect(v.readinessAgeDays).toBe(1);
+  });
+
   it('keeps cycling distinct from running and preserves summary load uncertainty', () => {
     const v=buildTodayDecision({workouts:[workout(1,'cycling',{load_source:'summary'})],now});
     expect(v.lastWorkout.title).toBe('Last workout: cycling');
