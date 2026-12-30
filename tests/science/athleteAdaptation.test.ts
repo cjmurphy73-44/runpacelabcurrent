@@ -388,6 +388,32 @@ describe('continuity and briefing handoff', () => {
     expect(briefing.evidence_gaps.length).toBeGreaterThan(0);
   });
 
+  it('reports domain-specific evidence coverage without blending it into a score', () => {
+    const block = build({
+      sessions: fillerWeeks(),
+      metrics: Array.from({ length: 3 }, (_, index) => ({
+        date: addDays(AS_OF, -(index + 1)),
+        readiness_score: 60,
+      })),
+    });
+    expect(block.evidence_coverage.training).toEqual({
+      status: 'adequate',
+      observed: 11,
+      required: 4,
+      window_weeks: 11,
+    });
+    expect(block.evidence_coverage.performance.status).toBe('missing');
+    expect(block.evidence_coverage.performance.required_per_block).toBe(3);
+    expect(block.evidence_coverage.recovery).toEqual({
+      status: 'limited',
+      observed: 3,
+      required: 4,
+      window_days: 14,
+    });
+    expect(block.evidence_coverage.adherence.status).toBe('not_linked');
+    expect(adaptationForBriefing(block).evidence_coverage).toEqual(block.evidence_coverage);
+  });
+
   it('labels every statement with its provenance', () => {
     const block = build({
       sessions: [
