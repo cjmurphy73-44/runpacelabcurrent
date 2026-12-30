@@ -365,6 +365,22 @@ describe('plan completion', () => {
     expect(block.adherence.completion_pct).toBe(63);
   });
 
+  it('ignores malformed calendar dates in historical plan completion buckets', () => {
+    const planSessions = [
+      { date: addDays(weekBack(1), 1), status: 'completed' },
+      { date: addDays(weekBack(1), 3), status: 'skipped' },
+      { date: addDays(weekBack(2), 1), status: 'completed' },
+      { date: addDays(weekBack(2), 3), status: 'partial' },
+      // Lexically falls inside the prior week, but is not a calendar date.
+      { date: '2026-11-2Z', status: 'completed' },
+    ];
+    const block = build({ planSessions, hasActivePlan: true });
+    expect(block.adherence.planned).toBe(4);
+    expect(block.adherence.completed).toBe(2);
+    expect(block.adherence.partial).toBe(1);
+    expect(block.adherence.skipped).toBe(1);
+  });
+
   it('retains coverage when historical plan records exist without a currently active plan', () => {
     const planSessions = [
       { date: addDays(weekBack(1), 1), status: 'completed' },
