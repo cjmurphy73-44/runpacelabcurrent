@@ -36,7 +36,7 @@ test("390px iPhone Home layout and tab interactions", async ({ page }) => {
   }
 
   await page.getByRole("tab", { name: "Readiness" }).click();
-  await expect(page.getByRole("heading", { name: "Readiness score" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Readiness" })).toBeVisible();
   await page.getByRole("tab", { name: "Last workout" }).click();
   await expect(page.getByRole("heading", { name: "Last saved workout" })).toBeVisible();
   await page.getByRole("button", { name: "Review last workout" }).click();
@@ -64,7 +64,7 @@ test("desktop Home layout and keyboard tab navigation", async ({ page }) => {
   await tabs.first().focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Readiness" })).toHaveAttribute("data-state", "active");
-  await expect(page.getByRole("heading", { name: "Readiness score" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Readiness" })).toBeVisible();
 
   await expectNoHorizontalOverflow(page, 1280);
   await page.screenshot({ path: test.info().outputPath("home-desktop-1280px.png"), fullPage: true });
