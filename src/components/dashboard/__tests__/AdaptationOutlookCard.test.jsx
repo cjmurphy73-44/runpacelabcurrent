@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AdaptationOutlookCard from "../AdaptationOutlookCard";
+import { presentEvidenceCoverage } from "@/lib/adaptationPresentation";
 
 const mocks = vi.hoisted(() => ({ filter: vi.fn(), invoke: vi.fn() }));
 
@@ -48,6 +49,12 @@ const record = (over = {}) => ({
   working: [{ text: "Speed per heartbeat is +4.2% across 5 matched recorded sessions.", basis: "performance.ef_delta_pct", provenance: "measured" }],
   not_working: [{ text: "Load is climbing 12% per week.", basis: "load.progression_risk", provenance: "calculated" }],
   evidence_gaps: ["Recovery was recorded on 2 of the last 14 days, so recovery pacing cannot be assessed."],
+  evidence_coverage: {
+    training: { status: "adequate", observed: 8, required: 6, window_weeks: 12 },
+    performance: { status: "limited", observed_recent: 2, observed_prior: 4, required_per_block: 3, reason: "insufficient_sessions" },
+    recovery: { status: "limited", observed: 2, required: 4, window_days: 14 },
+    adherence: { status: "not_linked", observed: 0, required: 4, has_active_plan: false },
+  },
   what_would_change_it: ["A fall in speed per heartbeat at the same effort would change this reading."],
   weekly_history: [
     { week_start: "2026-11-30", status: "complete", headline: "Five sessions recorded." },
@@ -112,6 +119,26 @@ describe("Training response card", () => {
     expect(screen.getByText("What this assessment cannot see")).toBeTruthy();
     expect(screen.getByText(/2 of the last 14 days/)).toBeTruthy();
     expect(screen.getByText("What would change this reading")).toBeTruthy();
+  });
+
+  it("shows four independent evidence coverage domains without a composite score", async () => {
+    mocks.filter.mockResolvedValue({ items: [record()], has_more: false });
+    renderCard();
+
+    expect(await screen.findByText("Evidence coverage")).toBeTruthy();
+    expect(screen.getByText("Training history")).toBeTruthy();
+    expect(screen.getByText("Comparable performance")).toBeTruthy();
+    expect(screen.getByText("Recovery data")).toBeTruthy();
+    expect(screen.getByText("Plan adherence")).toBeTruthy();
+    expect(screen.getByText("Adequate")).toBeTruthy();
+    expect(screen.getAllByText("Limited").length).toBeGreaterThan(0);
+    expect(screen.getByText("Not linked")).toBeTruthy();
+    expect(screen.getByText(/not a combined score/i)).toBeTruthy();
+  });
+
+  it("does not invent coverage when an older record has no coverage object", () => {
+    expect(presentEvidenceCoverage(undefined)).toEqual([]);
+    expect(presentEvidenceCoverage({})).toEqual([]);
   });
 
   it("links to the plan for the proposed adjustment", async () => {
