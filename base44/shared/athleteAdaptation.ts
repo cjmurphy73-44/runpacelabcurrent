@@ -125,7 +125,9 @@ export function buildAdaptationBlock(input: AdaptationInput) {
   const { athleteId, asOf } = input;
   const sessions = Array.isArray(input.sessions) ? input.sessions : [];
   const metrics = Array.isArray(input.metrics) ? input.metrics : [];
-  const planRows = Array.isArray(input.planSessions) ? input.planSessions : [];
+  const planRows = Array.isArray(input.planSessions)
+    ? input.planSessions.filter((row) => isCalendarDate(row?.date))
+    : [];
   const syntheses = Array.isArray(input.syntheses) ? input.syntheses : [];
   const validSessions = sessions.filter((row) => isCalendarDate(row?.date) && row.date <= asOf);
   // Recovery observations are historical evidence too. Reject malformed and
