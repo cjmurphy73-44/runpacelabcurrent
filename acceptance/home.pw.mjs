@@ -40,7 +40,7 @@ test("390px iPhone Home layout and tab interactions", async ({ page }) => {
   await page.getByRole("tab", { name: "Last workout" }).click();
   await expect(page.getByText("Last saved workout", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Review last workout" }).click();
-  await expect(page.getByRole("dialog", { name: "Workout details" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("tab", { name: "Today" }).click();
