@@ -554,7 +554,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
       window_days: 14,
     },
     adherence: {
-      status: !adherence.has_active_plan ? 'not_linked' : adherence.available ? 'adequate' : 'limited',
+      status: adherence.available ? 'adequate' : adherence.has_active_plan ? 'limited' : 'not_linked',
       observed: recentPlanned + priorPlanned,
       required: 4,
       has_active_plan: adherence.has_active_plan,
