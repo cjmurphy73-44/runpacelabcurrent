@@ -9,27 +9,32 @@ const run = (overrides = {}) => ({
   ...overrides,
 });
 
-describe('activity-derived VDOT evidence', () => {
-  it('selects a recent running activity and labels it as unverified activity evidence', () => {
-    const result = computeVdotFromSessions([run()], {}, NOW);
-    expect(result.vdot).toBeGreaterThan(0);
-    expect(result.source_session_id).toBe('run-1');
-    expect(result.evidence_type).toBe('activity-derived');
-    expect(result.evidence_confidence).toBe('limited');
-    expect(result.evidence_note).toContain('Race or time-trial status is not recorded');
-    expect(result.source).toContain('recorded run');
+describe('VDOT performance evidence protection', () => {
+  it('preserves stored VDOT when recent ordinary running activities are present', () => {
+    const result = computeVdotFromSessions([
+      run({ id: 'easy-comeback', duration_seconds: 1800, distance_km: 4 }),
+      run({ id: 'steady-training', duration_seconds: 1200, distance_km: 5 }),
+    ], { vdot_estimate: 52 }, NOW);
+    expect(result.vdot).toBeNull();
+    expect(result.source).toBe('Stored VDOT');
+    expect(result.evidence_type).toBe('stored-estimate');
+    expect(result.evidence_confidence).toBe('unknown');
+    expect(result.source_session_id).toBeNull();
+    expect(result.evidence_note).toContain('ordinary training runs');
   });
 
-  it('accepts trail running but never lets cycling influence running VDOT', () => {
+  it('does not treat cycling or trail running as verified race-performance evidence', () => {
     const result = computeVdotFromSessions([
       run({ id: 'ride', sport: 'cycling', duration_seconds: 1200, distance_km: 30 }),
-      run({ id: 'trail', sport: 'trail_running', duration_seconds: 1200, distance_km: 5 }),
-    ], {}, NOW);
-    expect(result.source_session_id).toBe('trail');
-    expect(result.source_sport).toBe('trail_running');
+      run({ id: 'trail', sport: 'trail_running' }),
+    ], { vdot_estimate: 48 }, NOW);
+    expect(result.vdot).toBeNull();
+    expect(result.source).toBe('Stored VDOT');
+    expect(result.evidence_type).toBe('stored-estimate');
+    expect(result.source_session_id).toBeNull();
   });
 
-  it('rejects future-dated, malformed and stale activities', () => {
+  it('rejects future-dated, malformed and stale activities as current evidence', () => {
     const result = computeVdotFromSessions([
       run({ id: 'future', date: '2027-01-03' }),
       run({ id: 'malformed', date: 'not-a-date' }),
@@ -37,22 +42,18 @@ describe('activity-derived VDOT evidence', () => {
     ], {}, NOW);
     expect(result.vdot).toBeNull();
     expect(result.evidence_type).toBe('none');
+    expect(result.evidence_note).toContain('No verified race');
   });
 
-  it('rejects non-finite duration and distance instead of calculating from corrupt values', () => {
-    const result = computeVdotFromSessions([
-      run({ id: 'nan-duration', duration_seconds: NaN }),
-      run({ id: 'infinite-distance', distance_km: Infinity }),
-      run({ id: 'missing-distance', distance_km: null }),
-    ], {}, NOW);
+  it('does not invent a VDOT when no stored estimate or verified performance exists', () => {
+    const result = computeVdotFromSessions([run()], {}, NOW);
     expect(result.vdot).toBeNull();
+    expect(result.source).toBe('No verified race performance');
+    expect(result.evidence_type).toBe('none');
   });
 
-  it('uses the stored estimate as fallback when no recent activity qualifies', () => {
-    const result = computeVdotFromSessions([], { vdot_estimate: 48 }, NOW);
-    expect(result.vdot).toBeNull();
-    expect(result.source).toBe('Stored VDOT');
-    expect(result.evidence_type).toBe('stored-estimate');
-    expect(result.evidence_confidence).toBe('unknown');
+  it('rejects malformed session collections without throwing', () => {
+    expect(computeVdotFromSessions(null, { vdot_estimate: 48 }, NOW).source).toBe('Stored VDOT');
+    expect(computeVdotFromSessions([null, {}, { sport: 'running', date: 'bad' }], {}, NOW).vdot).toBeNull();
   });
 });
