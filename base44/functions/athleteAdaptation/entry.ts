@@ -173,6 +173,7 @@ export default async function (req: Request) {
       working: block.working,
       not_working: block.notWorking,
       evidence_gaps: block.evidence_gaps,
+      evidence_coverage: block.evidence_coverage,
       weekly_history: block.weekly_history,
       weeks_with_synthesis: block.weeks_with_synthesis,
       consistency: {
