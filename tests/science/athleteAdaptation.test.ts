@@ -365,6 +365,19 @@ describe('plan completion', () => {
     expect(block.adherence.completion_pct).toBe(63);
   });
 
+  it('retains coverage when historical plan records exist without a currently active plan', () => {
+    const planSessions = [
+      { date: addDays(weekBack(1), 1), status: 'completed' },
+      { date: addDays(weekBack(1), 3), status: 'skipped' },
+      { date: addDays(weekBack(2), 1), status: 'completed' },
+      { date: addDays(weekBack(2), 3), status: 'partial' },
+    ];
+    const block = build({ planSessions, hasActivePlan: false });
+    expect(block.adherence.available).toBe(true);
+    expect(block.evidence_coverage.adherence.status).toBe('adequate');
+    expect(block.evidence_coverage.adherence.has_active_plan).toBe(false);
+  });
+
   it('does not assess completion without a linked plan', () => {
     const block = build();
     expect(block.adherence.available).toBe(false);
