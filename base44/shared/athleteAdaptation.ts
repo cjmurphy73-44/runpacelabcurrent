@@ -531,6 +531,34 @@ export function buildAdaptationBlock(input: AdaptationInput) {
       headline: typeof row.headline === 'string' ? row.headline.slice(0, 200) : '',
     }));
 
+  const evidenceCoverage = {
+    training: {
+      status: sufficient ? 'adequate' : weeksWithTraining.length > 0 ? 'limited' : 'missing',
+      observed: weeksWithTraining.length,
+      required: MIN_COMPLETE_WEEKS,
+      window_weeks: complete.length,
+    },
+    performance: {
+      status: performance.available ? 'adequate' : withEfficiency.length > 0 ? 'limited' : 'missing',
+      observed_recent: performance.sessions_recent,
+      observed_prior: performance.sessions_prior,
+      required_per_block: 3,
+      reason: performance.reason,
+    },
+    recovery: {
+      status: recovery.available ? 'adequate' : recovery.days_recent > 0 ? 'limited' : 'missing',
+      observed: recovery.days_recent,
+      required: MIN_RECOVERY_DAYS,
+      window_days: 14,
+    },
+    adherence: {
+      status: !adherence.has_active_plan ? 'not_linked' : adherence.available ? 'adequate' : 'limited',
+      observed: recentPlanned + priorPlanned,
+      required: 4,
+      has_active_plan: adherence.has_active_plan,
+    },
+  };
+
   const classification = classifyAdaptation({ consistency, load, performance, recovery, adherence });
 
   // ---- evidence gaps -----------------------------------------------------
@@ -715,6 +743,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     load,
     performance,
     recovery,
+    evidence_coverage: evidenceCoverage,
     classification,
     signals,
     working,
@@ -879,6 +908,7 @@ export function adaptationForBriefing(block: any) {
     performance_delta_pct: block.performance?.ef_delta_pct ?? null,
     recovery_pace: block.recovery?.pace ?? 'unknown',
     adherence_pct: block.adherence?.completion_pct ?? null,
+    evidence_coverage: block.evidence_coverage ?? null,
     working: (block.working ?? []).map((item: any) => item.text).slice(0, 3),
     not_working: (block.notWorking ?? []).map((item: any) => item.text).slice(0, 3),
     evidence_gaps: (block.evidence_gaps ?? []).slice(0, 4),
