@@ -6,7 +6,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { presentAdaptation, signalValueLabel } from "@/lib/adaptationPresentation";
+import { presentAdaptation, presentEvidenceCoverage, signalValueLabel } from "@/lib/adaptationPresentation";
 import { timeAgoLabel, todayLocalISO } from "@/lib/weeklySynthesis";
 
 const TONE_TEXT = {
@@ -142,6 +142,7 @@ export default function AdaptationOutlookCard({ athleteId }) {
 
   const view = presentAdaptation(record);
   const stale = Boolean(record?.as_of) && record.as_of !== today;
+  const coverage = presentEvidenceCoverage(record?.evidence_coverage);
 
   return (
     <Card className="border-border shadow-sm">
@@ -220,6 +221,26 @@ export default function AdaptationOutlookCard({ athleteId }) {
               <p className="mt-1.5 text-sm font-medium leading-snug text-foreground">{view.headline}</p>
               {view.summary && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{view.summary}</p>}
             </div>
+
+            {coverage.length > 0 && (
+              <section aria-labelledby="adaptation-evidence-coverage" className="space-y-2">
+                <div>
+                  <h3 id="adaptation-evidence-coverage" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Evidence coverage</h3>
+                  <p className="mt-1 text-xs text-muted-foreground">These are separate evidence checks, not a combined score. Limited data narrows what this assessment can conclude.</p>
+                </div>
+                <dl className="grid gap-2 sm:grid-cols-2">
+                  {coverage.map((item) => (
+                    <div key={item.key} className="rounded-md border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <dt className="text-sm font-medium text-foreground">{item.label}</dt>
+                        <dd className={`text-[10px] font-semibold uppercase tracking-wider ${item.tone === "success" ? "text-success" : item.tone === "warning" ? "text-warning" : "text-muted-foreground"}`}>{item.status}</dd>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{item.detail}</p>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
 
             {view.signals.length > 0 && (
               <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
