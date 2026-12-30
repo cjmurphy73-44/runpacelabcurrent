@@ -139,7 +139,7 @@ export default async function (req: Request) {
     });
 
     const upcoming = planSessions
-      .filter((row) => row?.status === 'pending' && typeof row?.date === 'string' && row.date >= today)
+      .filter((row) => row?.status === 'pending' && isCalendarDate(row?.date) && row.date >= today)
       .map((row) => ({ ...row, id: row.id }))
       .sort((a, b) => (a.date < b.date ? -1 : 1));
 
