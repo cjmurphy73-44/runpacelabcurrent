@@ -44,8 +44,8 @@ test("390px iPhone Home layout and tab interactions", async ({ page }) => {
   await page.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("tab", { name: "Today" }).click();
-  await expect(page.getByText("Today's session couldn't load", { exact: true })).toBeVisible();
-  await expect(page.getByText("Your data is safe, the rest of the dashboard is unaffected.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Today's session unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByText("We couldn't load your planned session. This is not confirmation of a rest day; check your plan again shortly.", { exact: true })).toBeVisible();
 
   await expectNoHorizontalOverflow(page, 390);
   await page.screenshot({ path: test.info().outputPath("home-390px.png"), fullPage: true });
