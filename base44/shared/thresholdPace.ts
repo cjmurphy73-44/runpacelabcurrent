@@ -36,25 +36,30 @@ function dayAge(dateStr) {
   return (Date.now() - t) / 86400000;
 }
 function sessionPaceMs(s) {
-  const durS = s.duration_seconds ?? (s.duration_minutes ? s.duration_minutes * 60 : 0);
-  const distKm = s.distance_km;
-  if (!durS || durS <= 0 || !distKm || distKm <= 0) return null;
-  return (distKm * 1000) / durS;
+  const durS = s.duration_seconds ?? (s.duration_minutes != null ? Number(s.duration_minutes) * 60 : 0);
+  const distKm = Number(s.distance_km);
+  if (!Number.isFinite(durS) || durS <= 0 || !Number.isFinite(distKm) || distKm <= 0) return null;
+  const pace = (distKm * 1000) / durS;
+  return Number.isFinite(pace) && pace > 0 ? pace : null;
 }
 
 export function deriveRunningThresholdPace(sessions, vdot, storedFtpMs, lactateThresholdHr) {
-  const baseline = danielsThresholdMs(vdot);
-  const recent = (sessions || []).filter((s) => dayAge(s.date) <= WINDOW_DAYS);
+  const baseline = Number.isFinite(vdot) && vdot > 0 ? danielsThresholdMs(vdot) : null;
+  // Future-dated activities are ingestion/data-quality anomalies, not current evidence.
+  const recent = (sessions || []).filter((s) => {
+    const age = dayAge(s?.date);
+    return Number.isFinite(age) && age >= 0 && age <= WINDOW_DAYS;
+  });
   const runs = recent.filter((s) => isRun(s.sport));
   const observed = runs
     .map((s) => {
       const durS = s.duration_seconds ?? (s.duration_minutes ? s.duration_minutes * 60 : 0);
       const pace = sessionPaceMs(s);
       const age = dayAge(s.date);
-      if (!pace || durS < MIN_THR_DUR_S) return null;
+      if (pace == null || !Number.isFinite(durS) || durS < MIN_THR_DUR_S) return null;
       if ((s.distance_km ?? 0) > 10 && pace > MAX_SANE_PACE_MS) return null;
       let intensityOk = false;
-      if (lactateThresholdHr && s.avg_hr) intensityOk = Math.abs(s.avg_hr - lactateThresholdHr) / lactateThresholdHr <= HR_BAND;
+      if (Number.isFinite(lactateThresholdHr) && lactateThresholdHr > 0 && Number.isFinite(s.avg_hr) && s.avg_hr > 0) intensityOk = Math.abs(s.avg_hr - lactateThresholdHr) / lactateThresholdHr <= HR_BAND;
       else if (baseline) intensityOk = pace >= baseline * (1 - PACE_BAND) && pace <= baseline * (1 + PACE_BAND);
       else intensityOk = true;
       return intensityOk ? { pace, age } : null;
@@ -78,7 +83,7 @@ export function deriveRunningThresholdPace(sessions, vdot, storedFtpMs, lactateT
     else { paceMs = 0.35 * observedMs + 0.65 * baseline; source = 'From 1 recent run'; }
   } else if (baseline != null) {
     paceMs = baseline; source = crossTrainCount > 0 ? 'VDOT only — cross-training in progress' : 'VDOT Daniels T-pace';
-  } else if (storedFtpMs && storedFtpMs > 0) {
+  } else if (Number.isFinite(storedFtpMs) && storedFtpMs > 0) {
     paceMs = storedFtpMs; source = 'Stored baseline';
   } else {
     paceMs = null; source = 'Set VDOT or a baseline';

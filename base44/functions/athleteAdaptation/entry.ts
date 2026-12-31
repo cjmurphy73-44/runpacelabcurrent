@@ -139,7 +139,7 @@ export default async function (req: Request) {
     });
 
     const upcoming = planSessions
-      .filter((row) => row?.status === 'pending' && typeof row?.date === 'string' && row.date >= today)
+      .filter((row) => row?.status === 'pending' && isCalendarDate(row?.date) && row.date >= today)
       .map((row) => ({ ...row, id: row.id }))
       .sort((a, b) => (a.date < b.date ? -1 : 1));
 
@@ -173,6 +173,7 @@ export default async function (req: Request) {
       working: block.working,
       not_working: block.notWorking,
       evidence_gaps: block.evidence_gaps,
+      evidence_coverage: block.evidence_coverage,
       weekly_history: block.weekly_history,
       weeks_with_synthesis: block.weeks_with_synthesis,
       consistency: {

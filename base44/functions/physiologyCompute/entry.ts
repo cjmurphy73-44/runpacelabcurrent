@@ -11,7 +11,7 @@
 // Computes:
 //   - holistic readiness score + components (HRV/sleep/RHR/TSB blended against
 //     a 14-day rolling baseline)
-//   - VDOT estimate from the athlete's strongest recent qualifying race
+//   - VDOT estimate from recent running activity (race status is not currently recorded)
 //   - Daniels training paces (E/M/T/I/R) from VDOT
 //   - running threshold pace reconciled from recent threshold-intensity runs
 //
@@ -20,11 +20,12 @@
 
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { computeHolisticReadiness, computeBaseline } from '../../shared/readiness.ts';
-import { calculateVDOT, getTrainingPaces, getEquivalentTimes, danielsThresholdMs, formatPaceFromMs } from '../../shared/vdot.ts';
+import { getTrainingPaces, getEquivalentTimes, formatPaceFromMs } from '../../shared/vdot.ts';
 import { deriveRunningThresholdPace } from '../../shared/thresholdPace.ts';
 import { getOwnedAthlete } from '../../shared/ownership.ts';
 import { countRecoverySignals } from '../../shared/readinessEvidence.ts';
 import { selectRecoveryEvidence } from '../../shared/readinessFreshness.ts';
+import { computeVdotFromSessions } from '../../shared/vdotEvidence.ts';
 
 const RACE_DISTANCES_M = {
   fiveKm: 5000,
@@ -83,6 +84,9 @@ export default async function(req: Request): Promise<Response> {
       vdot_source_session_id: vdotResult.source_session_id ?? null,
       vdot_source_date: vdotResult.source_date ?? null,
       vdot_source_sport: vdotResult.source_sport ?? null,
+      vdot_evidence_type: vdotResult.evidence_type ?? null,
+      vdot_evidence_confidence: vdotResult.evidence_confidence ?? null,
+      vdot_evidence_note: vdotResult.evidence_note ?? null,
       training_paces: trainingPaces,
       equivalent_times: equivalentTimes,
       threshold_pace: thresholdPace.paceMs ? {
@@ -149,51 +153,4 @@ function computeReadiness(today, history) {
   else status = 'Lower modelled readiness';
 
   return { score, status, baseline, signal_count: signalCount, has_baseline: hasBaseline };
-}
-
-// Find the strongest recent qualifying race effort and compute VDOT from it.
-// Falls back to the stored vdot_estimate if no qualifying session exists.
-function computeVdotFromSessions(sessions, athlete) {
-  const recent = (sessions || []).filter((s) => {
-    if (!s.date) return false;
-    const ageDays = (Date.now() - Date.parse(s.date)) / 86400000;
-    return ageDays <= 180; // last ~6 months
-  });
-
-  let bestVdot = null;
-  let sourceSession = null;
-
-  for (const s of recent) {
-    // VDOT is a running-performance model — only running sessions qualify.
-    // Non-running efforts (cycling, swimming, strength, triathlon, other)
-    // must never influence the running estimate.
-    if (!s.sport || !s.sport.toLowerCase().startsWith('run')) continue;
-    const durS = s.duration_seconds ?? (s.duration_minutes ? s.duration_minutes * 60 : 0);
-    const distM = s.distance_km ? s.distance_km * 1000 : 0;
-    if (!durS || durS < 180 || distM < 1200) continue; // Daniels requires >= 3 min, >= 1200 m
-    try {
-      const vdot = calculateVDOT(durS, distM);
-      if (vdot > 0 && (bestVdot == null || vdot > bestVdot)) {
-        bestVdot = vdot;
-        sourceSession = s;
-      }
-    } catch { /* session doesn't qualify */ }
-  }
-
-  if (bestVdot != null) {
-    return {
-      vdot: bestVdot,
-      source: `From run on ${sourceSession?.date || 'recent date'}`,
-      source_session_id: sourceSession?.id ?? null,
-      source_date: sourceSession?.date ?? null,
-      source_sport: 'running',
-    };
-  }
-  return {
-    vdot: null,
-    source: athlete.vdot_estimate ? 'Stored VDOT' : 'No qualifying run yet',
-    source_session_id: null,
-    source_date: null,
-    source_sport: null,
-  };
 }

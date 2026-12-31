@@ -188,6 +188,49 @@
         "type": "string"
       }
     },
+    "evidence_coverage": {
+      "type": "object",
+      "description": "Independent coverage of each evidence domain; deliberately not collapsed into a composite score.",
+      "properties": {
+        "training": {
+          "type": "object",
+          "properties": {
+            "status": { "type": "string", "enum": ["adequate", "limited", "missing"] },
+            "observed": { "type": "number" },
+            "required": { "type": "number" },
+            "window_weeks": { "type": "number" }
+          }
+        },
+        "performance": {
+          "type": "object",
+          "properties": {
+            "status": { "type": "string", "enum": ["adequate", "limited", "missing"] },
+            "observed_recent": { "type": "number" },
+            "observed_prior": { "type": "number" },
+            "required_per_block": { "type": "number" },
+            "reason": { "type": "string" }
+          }
+        },
+        "recovery": {
+          "type": "object",
+          "properties": {
+            "status": { "type": "string", "enum": ["adequate", "limited", "missing"] },
+            "observed": { "type": "number" },
+            "required": { "type": "number" },
+            "window_days": { "type": "number" }
+          }
+        },
+        "adherence": {
+          "type": "object",
+          "properties": {
+            "status": { "type": "string", "enum": ["adequate", "limited", "not_linked"] },
+            "observed": { "type": "number" },
+            "required": { "type": "number" },
+            "has_active_plan": { "type": "boolean" }
+          }
+        }
+      }
+    },
     "weekly_history": {
       "type": "array",
       "description": "Stored weekly syntheses this assessment connected, newest first",

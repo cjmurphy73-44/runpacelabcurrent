@@ -125,9 +125,14 @@ export function buildAdaptationBlock(input: AdaptationInput) {
   const { athleteId, asOf } = input;
   const sessions = Array.isArray(input.sessions) ? input.sessions : [];
   const metrics = Array.isArray(input.metrics) ? input.metrics : [];
-  const planRows = Array.isArray(input.planSessions) ? input.planSessions : [];
+  const planRows = Array.isArray(input.planSessions)
+    ? input.planSessions.filter((row) => isCalendarDate(row?.date))
+    : [];
   const syntheses = Array.isArray(input.syntheses) ? input.syntheses : [];
   const validSessions = sessions.filter((row) => isCalendarDate(row?.date) && row.date <= asOf);
+  // Recovery observations are historical evidence too. Reject malformed and
+  // future-dated rows before weekly buckets or current-state summaries can see them.
+  const validMetrics = metrics.filter((row) => isCalendarDate(row?.date) && row.date <= asOf);
 
   const currentWeekStart = weekStartOf(asOf);
   const weekStarts: string[] = [];
@@ -142,7 +147,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
   const buckets = weekStarts.map((start) => {
     const end = addDays(start, 6);
     const rows = validSessions.filter((row) => row.date >= start && row.date <= end);
-    const weekMetrics = metrics.filter((m) => typeof m?.date === 'string' && m.date >= start && m.date <= end);
+    const weekMetrics = validMetrics.filter((m) => m.date >= start && m.date <= end);
     let load = 0;
     let loadCount = 0;
     let verifiedLoad = 0;
@@ -161,12 +166,37 @@ export function buildAdaptationBlock(input: AdaptationInput) {
         minutesCount += 1;
       }
     }
-    const readiness = weekMetrics.map((m) => m?.readiness_score).filter(finite);
-    const hrv = weekMetrics.map((m) => m?.hrv).filter(finite);
-    const restingHr = weekMetrics.map((m) => m?.resting_hr).filter(finite);
-    const recoveryDays = weekMetrics.filter(
-      (m) => finite(m?.readiness_score) || finite(m?.hrv) || finite(m?.resting_hr) || finite(m?.sleep_duration_hours),
+    // Collapse duplicate provider/import rows before deriving weekly recovery
+    // summaries. Coverage, averages and medians must all use the same day-level
+    // evidence so a chatty provider cannot overweight one calendar date.
+    const metricsByDate = new Map<string, any[]>();
+    for (const metric of weekMetrics) {
+      const dayRows = metricsByDate.get(metric.date) ?? [];
+      dayRows.push(metric);
+      metricsByDate.set(metric.date, dayRows);
+    }
+    const dailyMetrics = [...metricsByDate.values()].map((dayRows) => {
+      const dayMedian = (key: string) => {
+        const values = dayRows.map((row) => row?.[key]).filter(finite);
+        return values.length ? median(values) : null;
+      };
+      return {
+        readiness: dayMedian('readiness_score'),
+        hrv: dayMedian('hrv'),
+        resting_hr: dayMedian('resting_hr'),
+        sleep: dayMedian('sleep_duration_hours'),
+        confirmed_rest: dayRows.some((row) => row?.confirmed_rest === true),
+      };
+    });
+    const dailyValues = (key: 'readiness' | 'hrv' | 'resting_hr' | 'sleep') =>
+      dailyMetrics.map((day) => day[key]).filter(finite);
+    const readiness = dailyValues('readiness');
+    const hrv = dailyValues('hrv');
+    const restingHr = dailyValues('resting_hr');
+    const recoveryDays = dailyMetrics.filter((day) =>
+      finite(day.readiness) || finite(day.hrv) || finite(day.resting_hr) || finite(day.sleep),
     ).length;
+    const restDays = dailyMetrics.filter((day) => day.confirmed_rest).length;
     const weekPlan = planRows.filter((row) => typeof row?.date === 'string' && row.date >= start && row.date <= end);
     return {
       week_start: start,
@@ -182,7 +212,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
       hrv_avg: hrv.length ? round(median(hrv), 0) : null,
       resting_hr_avg: restingHr.length ? round(median(restingHr), 0) : null,
       recovery_days: recoveryDays,
-      rest_days: weekMetrics.filter((m) => m?.confirmed_rest === true).length,
+      rest_days: restDays,
       planned: weekPlan.filter((row) => row?.status !== 'pending').length,
       completed: weekPlan.filter((row) => row?.status === 'completed').length,
       partial_completed: weekPlan.filter((row) => row?.status === 'partial').length,
@@ -297,8 +327,8 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     ? monotonyOf(latestMonotonyWeek.daily_load, latestMonotonyWeek.training_days + latestMonotonyWeek.rest_days)
     : { monotony: null, strain: null, reason: 'too_few_recorded_days' as const };
 
-  const formRows = metrics
-    .filter((row) => typeof row?.date === 'string' && row.date <= asOf && finite(row?.calculated_ctl))
+  const formRows = validMetrics
+    .filter((row) => finite(row?.calculated_ctl))
     .sort((a, b) => (a.date < b.date ? 1 : -1));
   const formRow = formRows.find((row) => (row.calculated_ctl as number) > 0) ?? formRows[0] ?? null;
   const ctl = formRow && finite(formRow.calculated_ctl) ? round(formRow.calculated_ctl, 0) : null;
@@ -411,25 +441,43 @@ export function buildAdaptationBlock(input: AdaptationInput) {
 
   // ---- recovery ----------------------------------------------------------
   const recoveryWindow = (fromDays: number, toDays: number) => {
-    const rows = metrics.filter(
-      (row) =>
-        typeof row?.date === 'string' &&
-        row.date > addDays(asOf, -fromDays) &&
-        row.date <= addDays(asOf, -toDays) &&
-        row.date <= asOf,
+    const rows = validMetrics.filter(
+      (row) => row.date > addDays(asOf, -fromDays) && row.date <= addDays(asOf, -toDays),
     );
-    const readiness = rows.map((row) => row?.readiness_score).filter(finite);
-    const hrv = rows.map((row) => row?.hrv).filter(finite);
-    const restingHr = rows.map((row) => row?.resting_hr).filter(finite);
-    const sleep = rows.map((row) => row?.sleep_duration_hours).filter(finite);
+
+    // Collapse provider/import duplicates to one robust daily value per signal.
+    // Otherwise a device that emits several rows on one date can overweight that
+    // date in the window average/median even though coverage correctly counts days.
+    const rowsByDate = new Map<string, any[]>();
+    for (const row of rows) {
+      const dayRows = rowsByDate.get(row.date) ?? [];
+      dayRows.push(row);
+      rowsByDate.set(row.date, dayRows);
+    }
+    const daily = [...rowsByDate.values()].map((dayRows) => {
+      const values = (key: string) => dayRows.map((row) => row?.[key]).filter(finite);
+      const dayMedian = (key: string) => {
+        const samples = values(key);
+        return samples.length ? median(samples) : null;
+      };
+      return {
+        readiness: dayMedian('readiness_score'),
+        hrv: dayMedian('hrv'),
+        resting_hr: dayMedian('resting_hr'),
+        sleep: dayMedian('sleep_duration_hours'),
+      };
+    });
+    const values = (key: 'readiness' | 'hrv' | 'resting_hr' | 'sleep') =>
+      daily.map((day) => day[key]).filter(finite);
+
     return {
-      days: rows.filter(
-        (row) => finite(row?.readiness_score) || finite(row?.hrv) || finite(row?.resting_hr) || finite(row?.sleep_duration_hours),
+      days: daily.filter((day) =>
+        finite(day.readiness) || finite(day.hrv) || finite(day.resting_hr) || finite(day.sleep),
       ).length,
-      readiness: readiness.length ? round(mean(readiness), 0) : null,
-      hrv: hrv.length ? round(median(hrv), 0) : null,
-      resting_hr: restingHr.length ? round(median(restingHr), 0) : null,
-      sleep: sleep.length ? round(mean(sleep)) : null,
+      readiness: values('readiness').length ? round(mean(values('readiness')), 0) : null,
+      hrv: values('hrv').length ? round(median(values('hrv')), 0) : null,
+      resting_hr: values('resting_hr').length ? round(median(values('resting_hr')), 0) : null,
+      sleep: values('sleep').length ? round(mean(values('sleep'))) : null,
     };
   };
   const recoveryRecent = recoveryWindow(14, 0);
@@ -484,6 +532,36 @@ export function buildAdaptationBlock(input: AdaptationInput) {
       status: row.status === 'complete' ? 'complete' : row.status === 'insufficient' ? 'insufficient' : 'pending',
       headline: typeof row.headline === 'string' ? row.headline.slice(0, 200) : '',
     }));
+
+  const evidenceCoverage = {
+    training: {
+      status: sufficient ? 'adequate' : weeksWithTraining.length > 0 ? 'limited' : 'missing',
+      observed: weeksWithTraining.length,
+      required: MIN_COMPLETE_WEEKS,
+      window_weeks: complete.length,
+    },
+    performance: {
+      status: performance.available ? 'adequate' : withEfficiency.length > 0 ? 'limited' : 'missing',
+      // Count eligible stream sessions in each window even when a sport-mix
+      // shift prevents a like-for-like performance comparison.
+      observed_recent: recentEff.length,
+      observed_prior: priorEff.length,
+      required_per_block: 3,
+      reason: performance.reason,
+    },
+    recovery: {
+      status: recovery.available ? 'adequate' : recovery.days_recent > 0 ? 'limited' : 'missing',
+      observed: recovery.days_recent,
+      required: MIN_RECOVERY_DAYS,
+      window_days: 14,
+    },
+    adherence: {
+      status: adherence.available ? 'adequate' : adherence.has_active_plan ? 'limited' : 'not_linked',
+      observed: recentPlanned + priorPlanned,
+      required: 4,
+      has_active_plan: adherence.has_active_plan,
+    },
+  };
 
   const classification = classifyAdaptation({ consistency, load, performance, recovery, adherence });
 
@@ -669,6 +747,7 @@ export function buildAdaptationBlock(input: AdaptationInput) {
     load,
     performance,
     recovery,
+    evidence_coverage: evidenceCoverage,
     classification,
     signals,
     working,
@@ -833,6 +912,7 @@ export function adaptationForBriefing(block: any) {
     performance_delta_pct: block.performance?.ef_delta_pct ?? null,
     recovery_pace: block.recovery?.pace ?? 'unknown',
     adherence_pct: block.adherence?.completion_pct ?? null,
+    evidence_coverage: block.evidence_coverage ?? null,
     working: (block.working ?? []).map((item: any) => item.text).slice(0, 3),
     not_working: (block.notWorking ?? []).map((item: any) => item.text).slice(0, 3),
     evidence_gaps: (block.evidence_gaps ?? []).slice(0, 4),

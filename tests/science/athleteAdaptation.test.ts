@@ -253,6 +253,76 @@ describe('load structure and recovery', () => {
     expect(dense.load.strain).not.toBeNull();
   });
 
+  it('counts distinct recovery dates rather than duplicate rows as coverage', () => {
+    const duplicateSameDay = Array.from({ length: 6 }, () => ({
+      date: addDays(AS_OF, -1),
+      readiness_score: 58,
+      hrv: 52,
+    }));
+    const block = build({ metrics: duplicateSameDay });
+    expect(block.recovery.days_recent).toBe(1);
+    expect(block.recovery.available).toBe(false);
+    expect(block.recovery.pace).toBe('unknown');
+    expect(block.evidence_gaps.some((gap: string) => gap.includes('recorded on 1 of the last 14 days'))).toBe(true);
+  });
+
+  it('collapses duplicate same-day recovery rows before calculating window averages', () => {
+    const metrics = [
+      ...[40, 80, 40, 80].map((readiness_score) => ({
+        date: addDays(AS_OF, -1), readiness_score, hrv: 50, resting_hr: 48, sleep_duration_hours: 7,
+      })),
+      { date: addDays(AS_OF, -2), readiness_score: 60, hrv: 52, resting_hr: 49, sleep_duration_hours: 8 },
+      { date: addDays(AS_OF, -3), readiness_score: 70, hrv: 54, resting_hr: 50, sleep_duration_hours: 7 },
+      { date: addDays(AS_OF, -4), readiness_score: 80, hrv: 56, resting_hr: 51, sleep_duration_hours: 8 },
+    ];
+    const block = build({ metrics });
+    // The four duplicate rows on day one collapse to one daily median (60).
+    expect(block.recovery.days_recent).toBe(4);
+    expect(block.recovery.readiness_recent).toBe(68);
+    expect(block.recovery.hrv_recent).toBe(53);
+    expect(block.recovery.resting_hr_recent).toBe(50);
+    expect(block.recovery.sleep_recent).toBe(7.5);
+  });
+
+  it('uses one daily value per date in weekly recovery summaries and rest coverage', () => {
+    const weekStart = weekBack(1);
+    const duplicateRows = [40, 80, 40, 80].map((readiness_score) => ({
+      date: addDays(weekStart, 1),
+      readiness_score,
+      hrv: 50,
+      resting_hr: 48,
+      sleep_duration_hours: 7,
+      confirmed_rest: true,
+    }));
+    const metrics = [
+      ...duplicateRows,
+      { date: addDays(weekStart, 2), readiness_score: 60, hrv: 52, resting_hr: 49, sleep_duration_hours: 8 },
+      { date: addDays(weekStart, 3), readiness_score: 70, hrv: 54, resting_hr: 50, sleep_duration_hours: 7 },
+      { date: addDays(weekStart, 4), readiness_score: 80, hrv: 56, resting_hr: 51, sleep_duration_hours: 8 },
+    ];
+    const block = build({ metrics });
+    const week = block.weeks.find((row: any) => row.week_start === weekStart);
+    expect(week.readiness_avg).toBe(68);
+    expect(week.hrv_avg).toBe(53);
+    expect(week.resting_hr_avg).toBe(50);
+    expect(week.recovery_days).toBe(4);
+    expect(week.rest_days).toBe(1);
+  });
+
+  it('excludes future and malformed recovery dates from weekly and current summaries', () => {
+    const metrics = [
+      { date: addDays(AS_OF, -1), readiness_score: 60, hrv: 50 },
+      { date: addDays(AS_OF, 1), readiness_score: 10, hrv: 20 },
+      { date: '2026-02-30', readiness_score: 5, hrv: 10 },
+    ];
+    const block = build({ metrics });
+    const currentWeek = block.weeks.find((row: any) => row.week_start === WEEK0);
+    expect(currentWeek.recovery_days).toBe(1);
+    expect(currentWeek.readiness_avg).toBe(60);
+    expect(block.recovery.days_recent).toBe(1);
+    expect(block.recovery.readiness_recent).toBe(60);
+  });
+
   it('reports recovery lagging only when load rose and readiness fell', () => {
     const heavy = Array.from({ length: 4 }, (_, index) =>
       session(addDays(weekBack(index + 1), 2), { session_trimp: 100 }),
@@ -295,6 +365,35 @@ describe('plan completion', () => {
     expect(block.adherence.completion_pct).toBe(63);
   });
 
+  it('ignores malformed calendar dates in historical plan completion buckets', () => {
+    const planSessions = [
+      { date: addDays(weekBack(1), 1), status: 'completed' },
+      { date: addDays(weekBack(1), 3), status: 'skipped' },
+      { date: addDays(weekBack(2), 1), status: 'completed' },
+      { date: addDays(weekBack(2), 3), status: 'partial' },
+      // Lexically falls inside the prior week, but is not a calendar date.
+      { date: '2026-11-2Z', status: 'completed' },
+    ];
+    const block = build({ planSessions, hasActivePlan: true });
+    expect(block.adherence.planned).toBe(4);
+    expect(block.adherence.completed).toBe(2);
+    expect(block.adherence.partial).toBe(1);
+    expect(block.adherence.skipped).toBe(1);
+  });
+
+  it('retains coverage when historical plan records exist without a currently active plan', () => {
+    const planSessions = [
+      { date: addDays(weekBack(1), 1), status: 'completed' },
+      { date: addDays(weekBack(1), 3), status: 'skipped' },
+      { date: addDays(weekBack(2), 1), status: 'completed' },
+      { date: addDays(weekBack(2), 3), status: 'partial' },
+    ];
+    const block = build({ planSessions, hasActivePlan: false });
+    expect(block.adherence.available).toBe(true);
+    expect(block.evidence_coverage.adherence.status).toBe('adequate');
+    expect(block.evidence_coverage.adherence.has_active_plan).toBe(false);
+  });
+
   it('does not assess completion without a linked plan', () => {
     const block = build();
     expect(block.adherence.available).toBe(false);
@@ -316,6 +415,32 @@ describe('continuity and briefing handoff', () => {
     expect(briefing.state).toBe(block.classification.state);
     expect(JSON.stringify(briefing)).not.toContain(ATHLETE);
     expect(briefing.evidence_gaps.length).toBeGreaterThan(0);
+  });
+
+  it('reports domain-specific evidence coverage without blending it into a score', () => {
+    const block = build({
+      sessions: fillerWeeks(),
+      metrics: Array.from({ length: 3 }, (_, index) => ({
+        date: addDays(AS_OF, -(index + 1)),
+        readiness_score: 60,
+      })),
+    });
+    expect(block.evidence_coverage.training).toEqual({
+      status: 'adequate',
+      observed: 11,
+      required: 4,
+      window_weeks: 11,
+    });
+    expect(block.evidence_coverage.performance.status).toBe('missing');
+    expect(block.evidence_coverage.performance.required_per_block).toBe(3);
+    expect(block.evidence_coverage.recovery).toEqual({
+      status: 'limited',
+      observed: 3,
+      required: 4,
+      window_days: 14,
+    });
+    expect(block.evidence_coverage.adherence.status).toBe('not_linked');
+    expect(adaptationForBriefing(block).evidence_coverage).toEqual(block.evidence_coverage);
   });
 
   it('labels every statement with its provenance', () => {
