@@ -20,7 +20,7 @@ describe('VDOT performance evidence protection', () => {
     expect(result.evidence_type).toBe('stored-estimate');
     expect(result.evidence_confidence).toBe('unknown');
     expect(result.source_session_id).toBeNull();
-    expect(result.evidence_note).toContain('ordinary training runs');
+    expect(result.evidence_note).toContain('Recent training activities are not race or time-trial evidence');
   });
 
   it('does not treat cycling or trail running as verified race-performance evidence', () => {
